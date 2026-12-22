@@ -48,6 +48,34 @@ pub fn free_corner(preferred: Corner, screen: (i64, i64), region: (i64, i64, i64
 }
 
 /// Where the panel can be shown without ending up in the video, if anywhere.
+/// Where the controls go: a corner, and a monitor of their own if they should not be on the recorded one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spot {
+    pub corner: Corner,
+    /// `None` is the monitor being recorded (or the last one used).
+    pub output: Option<String>,
+}
+
+/// Where to show the controls, in order of preference: outside the recorded area; on a monitor that is not
+/// being recorded; and, only if the user asked for it, in the picture anyway.
+pub fn spot(settings: &Settings, plan: &RecordingPlan, outputs: &[Output]) -> Option<Spot> {
+    use halvex_core::config::Source;
+    if let Some(corner) = placement(settings, plan, outputs) {
+        return Some(Spot { corner, output: None });
+    }
+    if matches!(settings.source, Source::Monitor | Source::Region) {
+        let recorded = if !settings.monitor.is_empty() {
+            Some(settings.monitor.as_str())
+        } else {
+            (outputs.len() == 1).then(|| outputs[0].name.as_str())
+        };
+        if let Some(other) = recorded.and_then(|r| outputs.iter().find(|o| o.name != r)) {
+            return Some(Spot { corner: settings.panel_corner, output: Some(other.name.clone()) });
+        }
+    }
+    settings.panel_in_video.then(|| Spot { corner: settings.panel_corner, output: None })
+}
+
 pub fn placement(settings: &Settings, plan: &RecordingPlan, outputs: &[Output]) -> Option<Corner> {
     use halvex_core::config::Source;
     match settings.source {
@@ -211,6 +239,68 @@ pub fn region<'a>(app: &'a App, output: &str) -> Element<'a, Message> {
 
 #[cfg(test)]
 mod tests {
+    fn output(name: &str, x: i32) -> halvex_core::niri::Output {
+        halvex_core::niri::Output { name: name.into(), description: String::new(), x, y: 0, width: 1920, height: 1080, scale: 1.0, refresh_hz: None }
+    }
+
+    fn plan_of(crop: Option<halvex_core::recording::Rect>) -> halvex_core::recording::RecordingPlan {
+        halvex_core::recording::RecordingPlan {
+            video: Vec::new(),
+            canvas: (1920, 1080),
+            crop,
+            size: (1920, 1080),
+            fps: 60,
+            camera: None,
+            audio: Vec::new(),
+            audio_offset_ms: 0,
+            // Any entry will do: the placement never looks at it, and this avoids probing the machine.
+            encoder: &halvex_core::encoder::ENCODERS[0],
+            quality: halvex_core::config::Quality::Balanced,
+            container: halvex_core::config::Container::Mp4,
+        }
+    }
+
+    #[test]
+    fn controls_go_to_the_monitor_that_is_not_being_recorded() {
+        use halvex_core::config::{Settings, Source};
+        let outputs = [output("A", 0), output("B", 1920)];
+        let mut s = Settings::default();
+        s.source = Source::Monitor;
+        s.monitor = "A".into();
+        assert_eq!(super::spot(&s, &plan_of(None), &outputs), Some(super::Spot { corner: s.panel_corner, output: Some("B".into()) }));
+        s.monitor = "B".into();
+        assert_eq!(super::spot(&s, &plan_of(None), &outputs).unwrap().output.as_deref(), Some("A"));
+    }
+
+    #[test]
+    fn one_monitor_has_no_second_place_unless_asked() {
+        use halvex_core::config::{Settings, Source};
+        let outputs = [output("A", 0)];
+        let mut s = Settings::default();
+        s.source = Source::Monitor;
+        assert_eq!(super::spot(&s, &plan_of(None), &outputs), None);
+        s.panel_in_video = true;
+        assert_eq!(super::spot(&s, &plan_of(None), &outputs), Some(super::Spot { corner: s.panel_corner, output: None }));
+    }
+
+    #[test]
+    fn a_window_recording_and_a_free_region_corner_keep_the_controls_on_the_same_monitor() {
+        use halvex_core::config::{Settings, Source};
+        let outputs = [output("A", 0), output("B", 1920)];
+        let mut s = Settings::default();
+        s.source = Source::Window;
+        assert_eq!(super::spot(&s, &plan_of(None), &outputs).unwrap().output, None);
+    }
+
+    #[test]
+    fn an_entire_display_recording_has_nowhere_to_hide_the_controls() {
+        use halvex_core::config::{Settings, Source};
+        let outputs = [output("A", 0), output("B", 1920)];
+        let mut s = Settings::default();
+        s.source = Source::Display;
+        assert_eq!(super::spot(&s, &plan_of(None), &outputs), None);
+    }
+
     use super::{free_corner, level_fraction};
     use halvex_core::config::Corner;
 

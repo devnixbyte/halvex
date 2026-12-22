@@ -171,9 +171,16 @@ pub(crate) fn mouse_interaction(interaction: mouse::Interaction) -> String {
     use layershellev::reexport::wp_cursor_shape_device_v1::{Shape, ShapeName};
     use mouse::Interaction;
     match interaction {
-        Interaction::None => Shape::Default.name().to_owned(),
-        Interaction::Idle => Shape::Wait.name().to_owned(),
+        // `None` and `Idle` both mean "nothing special": the ordinary arrow. (`Idle` was the busy cursor.)
+        Interaction::None | Interaction::Idle | Interaction::Hidden => Shape::Default.name().to_owned(),
         Interaction::Wait => Shape::Wait.name().to_owned(),
+        Interaction::Progress => Shape::Progress.name().to_owned(),
+        Interaction::ContextMenu => Shape::ContextMenu.name().to_owned(),
+        Interaction::Alias => Shape::Alias.name().to_owned(),
+        Interaction::NoDrop => Shape::NoDrop.name().to_owned(),
+        Interaction::ResizingColumn => Shape::ColResize.name().to_owned(),
+        Interaction::ResizingRow => Shape::RowResize.name().to_owned(),
+        Interaction::AllScroll => Shape::AllScroll.name().to_owned(),
         Interaction::Pointer => Shape::Pointer.name().to_owned(),
         Interaction::Grab => Shape::Grab.name().to_owned(),
         Interaction::Text => Shape::Text.name().to_owned(),
@@ -190,7 +197,6 @@ pub(crate) fn mouse_interaction(interaction: mouse::Interaction) -> String {
         Interaction::ZoomOut => Shape::ZoomOut.name().to_owned(),
         Interaction::ResizingDiagonallyUp => Shape::NeswResize.name().to_owned(),
         Interaction::ResizingDiagonallyDown => Shape::NwseResize.name().to_owned(),
-        _ => Shape::Default.name().to_owned(),
     }
 }
 
@@ -215,5 +221,13 @@ mod cursor_tests {
         assert_eq!(mouse_interaction(I::Grab), "grab");
         assert_eq!(mouse_interaction(I::Grabbing), "grabbing");
         assert_eq!(mouse_interaction(I::Crosshair), "crosshair");
+        assert_eq!(mouse_interaction(I::Pointer), "pointer");
+        assert_eq!(mouse_interaction(I::Text), "text");
+        // "Nothing special" is the ordinary arrow, not the busy cursor.
+        assert_eq!(mouse_interaction(I::None), "default");
+        assert_eq!(mouse_interaction(I::Idle), "default");
+        assert_eq!(mouse_interaction(I::Wait), "wait");
+        assert_eq!(mouse_interaction(I::ResizingColumn), "col_resize");
+        assert_eq!(mouse_interaction(I::ResizingRow), "row_resize");
     }
 }

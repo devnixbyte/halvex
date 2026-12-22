@@ -89,8 +89,10 @@ impl Drop for Capture {
 
 type Opened = (OwnedFd, Vec<CaptureStream>, Option<String>);
 
-/// One shared runtime: zbus caches its connection, which must outlive sessions.
-fn runtime() -> Result<&'static tokio::runtime::Runtime, CaptureError> {
+/// One shared runtime: zbus caches its connection, which must outlive sessions. Anything else in the
+/// process that talks to a portal (the global shortcuts) must run on this runtime too, or the cached
+/// connection dies with the other runtime and every later portal call hangs.
+pub fn runtime() -> Result<&'static tokio::runtime::Runtime, CaptureError> {
     static RUNTIME: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
     RUNTIME
         .get_or_init(|| {

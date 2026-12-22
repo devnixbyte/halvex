@@ -1,128 +1,253 @@
+<div align="center">
+
+<img src="data/dev.halvex.Halvex.svg" width="112" alt="Halvex logo">
+
 # Halvex
 
-A native screen recorder for the [niri](https://github.com/YaLTeR/niri) Wayland compositor.
-Rust, iced (GPU-drawn, no GTK or Qt), PipeWire, XDG Desktop Portal and GStreamer. No X11, no web UI.
+**A fast, native screen recorder and screenshot tool for Wayland.**<br>
+Built for [niri](https://github.com/YaLTeR/niri) and KDE Plasma. Written entirely in Rust.
 
-* Record a monitor, all monitors, a window or a region.
-* Microphone, system audio or both, with live level meters and A/V offset trim.
-* H.264 / H.265 / AV1 / VP9 into MP4, MKV or WebM. Hardware encoders (VA-API, NVENC)
-  are detected by actually encoding a few frames; software encoders are the fallback.
-* Frame rates 24, 30, 60 and 144.
-* Floating control panel (timer, pause, stop, mic mute, level) that is never in the video. niri cannot hide an overlay from a recording without painting a black box, so the panel is shown only where the video cannot contain it: outside the area of a region recording, or while recording a window. When recording a whole monitor nothing is drawn; use the keybinds or the tray icon.
-* Countdown and region selector.
-* Library with thumbnails, playback, rename, delete, open folder.
-* Screenshot editor: `Mod+Shift+S` freezes the screen, you drag an area and mark it up (pen, arrow, rectangle,
-  ellipse, highlight, text, mosaic, undo/redo), then copy it, save it, pin it above your windows, open it in a window of its
-  own (the pencil button; markup stays editable), or copy the text or QR code inside it. Saved screenshots are kept on
-  the Recordings page's Screenshots tab, where the pencil on each card reopens one in the editor window.
-* Niri integration: generated keybinds and layer rules, optional one-click install into your config.
+![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7fb08a?style=flat-square)
+![Rust](https://img.shields.io/badge/made%20with-Rust-e5c07b?style=flat-square)
+![Wayland](https://img.shields.io/badge/Wayland-only-7fbbb3?style=flat-square)
+![GPU](https://img.shields.io/badge/UI-GPU%20drawn%20%C2%B7%20no%20GTK%20or%20Qt-a7c080?style=flat-square)
 
-## Requirements
+[Features](#features) · [Screenshots](#a-look-around) · [Install](#install) · [Use it](#use-it) · [Desktops](#desktops) · [Privacy](#privacy) · [Development](#development)
 
-Arch / CachyOS packages (the installer lists what is missing, it never installs anything itself):
+<br>
 
-```
-gstreamer gst-plugins-base gst-plugins-good
-gst-plugins-bad gst-plugins-ugly gst-plugin-pipewire gst-plugin-va gst-libav
-pipewire wireplumber xdg-desktop-portal xdg-desktop-portal-gnome ffmpeg
-vulkan-icd-loader libxkbcommon   (the UI is drawn with wgpu on Vulkan or GL)
-cargo pkgconf        (build only)
-grim wl-clipboard    (screenshot editor: capture and copy)
-tesseract tesseract-data-eng zbar   (optional: copy the text or QR code in a screenshot)
-```
+<img src="docs/screenshots/record.png" width="900" alt="Halvex, the Record page">
 
-niri screencasting goes through `xdg-desktop-portal-gnome` (niri implements the
-`org.gnome.Mutter.ScreenCast` interface it needs). Make sure your
-`niri-portals.conf` selects it for ScreenCast.
+</div>
 
-niri only offers screencast frames as DMA-BUFs. Halvex imports them with VA-API
-(`vapostproc`), so the GPU that drives your compositor needs a working VA-API driver
-(Mesa on AMD/Intel). Check with `vainfo`.
+<br>
+
+Halvex records a monitor, a window or a region with hardware encoding, takes screenshots you can mark up on the spot,
+and keeps everything in a library where you can cut, convert and tidy it. There is no X11, no web view and no
+GTK or Qt: the interface is drawn on the GPU with [iced](https://iced.rs), video goes through PipeWire and the XDG
+Desktop Portal, and encoding is done by GStreamer.
+
+## Features
+
+### Recording
+
+- **Any source**: one monitor, all monitors, a window or a drag-selected region.
+- **Sound**: microphone, system audio or both, with live level meters, an A/V offset trim, and a **test** that shows you the
+  level and a spectrum before you record.
+- **Codecs and containers**: H.264, H.265, AV1 and VP9 in MP4, MKV or WebM. Hardware encoders (VA-API, NVENC) are
+  found by actually encoding a few frames, with software as the fallback.
+- **Frame rates** of 24, 30, 60 and 144, with a countdown, pause and resume, and automatic recovery of a recording
+  that was cut short by a crash.
+- **Out of the picture**: the control panel (optional) is placed where the video cannot contain it, outside a recorded
+  region, on a second monitor, or while you record a window. Nothing about Halvex is in your recording unless you ask.
+- **A tray icon that tells you what is going on**: a pulsing dot while recording, the countdown number, the elapsed time
+  in its menu.
+
+### Screenshots
+
+- Press `Mod+Shift+S`: the screen freezes, you drag an area and **mark it up** with a pen, arrow, rectangle, ellipse,
+  highlighter, text or mosaic, with undo and redo.
+- **Copy** it, **save** it, **pin** it above your windows, open it in an editing window of its own (the markup stays
+  editable), or copy the **text** (OCR) or **QR code** inside it.
+- The toolbar can be dragged anywhere and always stays on screen.
+
+### Library
+
+- Thumbnails, search, sort, grid or list, rename, playback, and recovery of unfinished recordings.
+- **Favourites and tags**, with filter chips.
+- **Edit and export** with `ffmpeg`, without touching the original:
+  cut a piece (on the exact frame, or instantly), make a **GIF**, make a **smaller copy**, or change the **format**.
+  Each shows progress and can be cancelled.
+- **Share**: copy a recording to the clipboard as a file, so you can paste it into a chat or a folder.
+- **Keep it tidy**: optionally move recordings older than N days, or beyond a size limit, to the trash. It is **off by default**,
+  keeps favourites, never proposes the newest recording or anything from the last day, and always shows you exactly what
+  would go before anything moves.
+
+### Everything else
+
+- **26 colour themes** (Everforest, Catppuccin, Tokyo Night, Gruvbox, Nord, Dracula, Rosé Pine, GitHub and more), your
+  own accent colour, corner roundness, density, an interface **zoom** and a **text size** setting.
+- **Settings export and import**, an **update check** (a button; or once a day if you turn it on) and a
+  **problem report** that is a plain text file with your name and folders removed, to read before you share it.
+- niri and KDE integration that finds out for itself which desktop it is on, see [Desktops](#desktops).
+
+## A look around
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/library.png" alt="The Recordings page with favourites and tags"><br><sub><b>Library</b>: favourites, tags, search and sort</sub></td>
+<td width="50%"><img src="docs/screenshots/edit-export.png" alt="Cutting a piece of a recording"><br><sub><b>Edit and export</b>: cut, GIF, smaller copy, other format</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/screenshot.png" alt="The screenshot editor with markup and its toolbar"><br><sub><b>Screenshot editor</b>: mark up, copy, pin, read text and QR codes</sub></td>
+<td width="50%"><img src="docs/screenshots/audio.png" alt="The audio test with a level bar and spectrum"><br><sub><b>Audio test</b>: see your microphone move before you record</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/screenshots/appearance.png" alt="Theme choices"><br><sub><b>Themes</b>: 26 of them, plus your own accent</sub></td>
+<td width="50%" valign="middle"><img src="docs/screenshots/tray.png" alt="The tray icon in each state"><br><sub><b>The tray icon</b> in each state</sub></td>
+</tr>
+</table>
 
 ## Install
 
-User install, nothing system-wide:
+### Requirements
 
-```
-packaging/install.sh      # checks dependencies, builds, installs to ~/.local
+Arch and CachyOS packages. The installer lists what is missing and **never installs anything itself**.
+
+| For | Packages |
+| --- | --- |
+| Everything | `gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-plugin-pipewire gst-plugin-va gst-libav pipewire wireplumber xdg-desktop-portal ffmpeg vulkan-icd-loader libxkbcommon` |
+| Building | `cargo pkgconf` |
+| On niri | `xdg-desktop-portal-gnome grim wl-clipboard` |
+| On KDE Plasma | `xdg-desktop-portal-kde spectacle libkscreen wl-clipboard` |
+| Optional | `tesseract tesseract-data-eng zbar` (read text or QR codes in a screenshot) |
+
+The best-looking text uses the **Adwaita Sans** font if you have it; otherwise your system's default sans-serif is used.
+
+### Build and install
+
+```sh
+packaging/install.sh      # checks dependencies, builds, installs into ~/.local (no root)
 packaging/uninstall.sh    # removes it again; recordings and settings are left alone
 ```
 
-Or build a package: `cd packaging && makepkg -si`.
+Or build a package with `cd packaging && makepkg -si` (the `PKGBUILD` has not yet been tried on a clean system).
+Make sure `~/.local/bin` is in your `PATH`, because the key bindings run `halvex`.
 
-Make sure `~/.local/bin` is in `PATH`, because niri keybinds run `halvex`.
+## Use it
 
-## Use
+Start **Halvex** from your launcher, press the big record button, and pick what to share in the portal's dialog.
+Everything can also be driven from the command line, which talks to the running instance or starts one:
 
-```
-halvex                 open the window
-halvex toggle          start or stop a recording
-halvex pause           pause or resume
+```text
+halvex                  open the window
+halvex toggle           start or stop a recording
+halvex pause            pause or resume
 halvex stop
-halvex region          pick a region, then record it
-halvex screenshot
+halvex region           pick a region, then record it
+halvex screenshot       freeze the screen and mark up an area
 halvex open | library | settings | quit
+halvex --background     start with no window (for autostart)
 ```
 
-The commands talk to the running instance over D-Bus (gio actions), or start one if none runs.
+| Default key | Does |
+| --- | --- |
+| `Mod+Alt+R` | start or stop recording |
+| `Mod+Alt+P` | pause or resume |
+| `Mod+Alt+A` | record a region |
+| `Mod+Alt+O` | open Halvex |
+| `Mod+Shift+S` | screenshot |
 
-### Niri integration
+On niri the keys are written into your config for you (Settings → Niri). On KDE Halvex registers them with the desktop,
+and you can change them in System Settings → Shortcuts.
 
-Settings → Niri shows the generated config and can install it for you. It writes
-`~/.config/niri/halvex.kdl`, adds one `include` line to `config.kdl`, saves a backup as
-`config.kdl.halvex-backup`, checks the result with `niri validate`, and reverts if it fails.
-It asks for confirmation first. What the snippet contains:
+## Desktops
 
-* binds: `Mod+Alt+R` toggle, `Mod+Alt+P` pause, `Mod+Alt+O` open, `Mod+Alt+A` region,
-  `Mod+Shift+S` screenshot (changeable in Settings → Shortcuts). niri's stock config already uses
-  `Super+Alt+S` for the Orca screen reader, which is why Halvex avoids it; check any other clashes in your config.
-* a window rule giving the Halvex window a sensible default width.
-* a layer rule that blacks out the control panel in recordings, as a safety net. The panel is
-  placed so that it should never be in the video in the first place.
+Halvex looks at its environment when it starts (`NIRI_SOCKET`, then `XDG_CURRENT_DESKTOP`, `XDG_SESSION_DESKTOP`,
+`DESKTOP_SESSION`) and picks the matching way of doing the few things that differ. Recording itself is the same
+everywhere: the ScreenCast portal and PipeWire.
+
+| | niri | KDE Plasma (Wayland) |
+| --- | --- | --- |
+| Monitor list | niri IPC | `kscreen-doctor -j` |
+| Screenshot capture | `grim` | `spectacle` (whole desktop, cut per monitor) |
+| Window screenshot | click the window | the active window, by `spectacle` |
+| Global keys | keybinds written into `config.kdl` | the GlobalShortcuts portal |
+| Window frame | none (Halvex draws a close button) | Halvex draws its own title bar with minimize, maximize and close |
+| Settings page | Niri | KDE |
+
+**Where it stands.** niri is what this was built and used on. On KDE Plasma 6.8 the interface, the monitor list, the window
+buttons and the screen-frame handling have been run for real. Screenshots through `spectacle`, the shortcut registration and a
+full recording through KDE's picker have **not yet been confirmed on a second machine**, and other desktops fall back to the
+KDE behaviour for monitor lists and may not work.
+
+<details>
+<summary><b>niri notes</b></summary>
+
+- Screencasting goes through `xdg-desktop-portal-gnome`, which niri's `org.gnome.Mutter.ScreenCast` implementation needs.
+  Make sure your `niri-portals.conf` selects it for ScreenCast.
+- niri only offers screencast frames as DMA-BUFs, which Halvex imports with VA-API, so the GPU driving your compositor
+  needs a working VA-API driver (check with `vainfo`). A compositor that hands out ordinary memory frames is handled too.
+- Settings → Niri can install the generated keybinds and window rules for you. It writes `~/.config/niri/halvex.kdl`, adds one
+  `include` line to `config.kdl`, saves a backup, checks the result with `niri validate`, and reverts if that fails. It asks first.
+- niri cannot hide an overlay from a screencast without painting a black box, so Halvex puts its control panel only
+  where a video cannot contain it, and draws nothing over a whole-monitor recording.
+</details>
+
+## Privacy
+
+Halvex runs on your computer and talks to nothing on the internet on its own. The only two things that ever go out are things you start:
+
+- **Check for updates** asks GitHub for the latest release of Halvex. Nothing about you is sent. It is a button; there
+  is an automatic once-a-day option, off by default.
+- **Problem report** is only a file on your disk. Your home folder, user name and Bluetooth addresses are replaced, and
+  screen-share permission tokens are left out. Halvex never uploads it.
+
+Deleting is cautious everywhere: the library moves files to the **trash** and never erases them, and the automatic clean-up
+is off until you switch it on.
 
 ## Where things live
 
 | What | Where |
 | --- | --- |
 | Settings | `~/.config/halvex/settings.toml` |
+| Tags and favourites | `~/.config/halvex/library.json` |
 | Recordings | `~/Videos/Recordings` (changeable) |
-| Thumbnails | `~/.cache/halvex/thumbnails` |
-| Log | stderr; `HALVEX_LOG=debug halvex` |
+| Thumbnails and preview frames | `~/.cache/halvex/` |
+| Problem reports | your Documents folder |
+| Log | stderr or the journal; `HALVEX_LOG=debug halvex` for more |
 
-While recording, the file is `<name>.partial.mkv`. When you stop, it is remuxed to the chosen
-container and verified with ffprobe. A crash leaves the partial file; the Library lists unfinished recordings and offers to recover them.
+While recording, the file is `<name>.partial.mkv`. When you stop, it is turned into the chosen container and checked with
+`ffprobe`. After a crash the partial file stays, and the library offers to recover it.
 
 ## Troubleshooting
 
-* **No share dialog / "Element failed to change its state"**: run `HALVEX_LOG=debug halvex`.
-  Check `xdg-desktop-portal-gnome` is installed and `niri-portals.conf` routes ScreenCast to it.
-* **"no more input formats"**: VA-API is not usable on the compositor GPU. Run `vainfo`.
-* **Microphone is silent warning**: the device is muted or the wrong one. Settings → Audio.
-  A Bluetooth headset microphone forces the headset into its call profile (lower audio quality).
-* **A named audio device is missing**: recording is refused with a message instead of silently
-  producing a file without sound. Pick another device or the default.
-* **No panel while recording a monitor**: intentional, see above. Record a region or window to get it, or use the keybinds and tray.
-* **Hardware encoder fails**: Halvex falls back to software automatically when the error names
-  the encoder, and tells you. Choose a specific encoder in Settings → Video to force one.
-* **Low disk space**: recording stops cleanly when free space runs low, keeping what was written.
+- **No share dialog**: run `HALVEX_LOG=debug halvex`. Check the portal for your desktop is installed (see Requirements) and,
+  on niri, that `niri-portals.conf` routes ScreenCast to `xdg-desktop-portal-gnome`.
+- **"no more input formats"**: VA-API is not usable on the compositor's GPU. Run `vainfo`.
+- **The microphone is silent**: it is probably muted in the system sound settings, or the wrong device is chosen. Use
+  Settings → Audio → *Test the microphone*. A Bluetooth headset's microphone puts the headset in its call mode (lower quality),
+  and takes a few seconds to start.
+- **A chosen audio device is missing**: recording refuses to start instead of silently saving a file without sound.
+- **No control panel while recording a monitor**: on purpose, since it would be in the video. Record a region or a window, use a
+  second monitor, the keys, or the tray icon, or turn on *Show them in the video* in Settings → Recording.
+- **Hardware encoder fails**: Halvex falls back to software when the error names the encoder, and tells you. Pick one in
+  Settings → Video to force it.
+- **Low disk space**: recording stops cleanly and keeps what was written.
+- **Something else**: Settings → About → *Save a problem report*, then read it and attach it to an issue.
 
 ## Known limitations
 
-* Needs VA-API on the compositor GPU for the DMA-BUF import.
-* Lossless quality is x264 only (4:4:4).
-* Above 60 fps the VA-API encoders are skipped, because on the tested AMD iGPU the VA compositor delivered only about 60 fps (144 stalled). NVENC or x264 are used instead, and both delivered a true 144 fps.
-* Region crop is fixed to the monitor size at the start.
-* Multi-monitor capture is implemented and unit-tested but has not been tried on real hardware
-  with two monitors.
+- Needs VA-API on the compositor GPU for the DMA-BUF import (niri).
+- Lossless quality is x264 only (4:4:4).
+- Above 60 fps the VA-API encoders are skipped, because on the tested AMD iGPU the VA compositor delivered only about 60 fps.
+  NVENC or x264 are used instead, and both delivered a true 144 fps.
+- The region crop is fixed to the monitor size at the start.
+- Multi-monitor capture and the second-monitor control panel are implemented and tested in code but have not been tried with
+  two real monitors.
+- The interface is in English only.
 
 ## Development
 
-```
+```sh
 cargo test --workspace
-cargo run -p halvex-core --example rec -- test 5 /tmp/out --tone     # engine without the UI
+cargo run -p halvex-core --example rec -- test 5 /tmp/out --tone       # the engine without the UI
 cargo run -p halvex-core --example rec -- monitor 5 /tmp/out --system
 ```
 
-Layout: `crates/core` is the engine (portal, PipeWire feed, GStreamer pipeline, encoders,
-supervisor, storage, niri IPC, config) and knows nothing about the UI. `crates/ui` is the iced UI (main window plus layer-shell overlays; `vendor/layershellev` is a small patch, see `vendor/PATCHES.md`).
-See `docs/ARCHITECTURE.md`.
+`crates/core` is the engine (portal, PipeWire feed, GStreamer pipeline, encoders, editing with `ffmpeg`, storage, tidy-up rules,
+config) and knows nothing about the interface. `crates/ui` is the [iced](https://iced.rs) interface: a main window plus
+layer-shell overlays. Two small patched copies of third-party crates live in `vendor/` and are explained in
+`vendor/PATCHES.md`. More detail is in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
+Debug builds read a few `HALVEX_*` environment variables that make a screen reachable without clicking, for screenshots and
+tests; they are listed in the architecture notes and are ignored by a release build.
+
+## Contributing
+
+Bug reports with a problem report attached are the most useful thing. For code: keep `cargo test --workspace` green, and add a
+test for what you change. Halvex is small enough that a short issue describing what you want to change is a good way to start.
+
+## License
+
+GPL-3.0-or-later. See [LICENSE](LICENSE).

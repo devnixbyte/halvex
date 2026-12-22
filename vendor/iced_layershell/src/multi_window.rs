@@ -639,6 +639,11 @@ where
         let Some((iced_id, window)) = id_and_window else {
             return;
         };
+        // Patched for Halvex: when the pointer comes into a window the compositor shows its own arrow until
+        // the application sets a shape, so forget the shape sent before. The next redraw sends it again.
+        if matches!(event, LayerShellWindowEvent::CursorEnter { .. }) {
+            window.mouse_interaction = iced_core::mouse::Interaction::Hidden;
+        }
         // In previous implementation, event without layer_shell_id won't call `update` here, but
         // will broadcast to the application. I'm not sure why, but I think it is
         // reasonable to call `update` here.

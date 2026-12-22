@@ -86,6 +86,32 @@ A thread watches the bus plus a once-a-second health check:
 * If the hardware encoder fails and the error names it, the recording restarts once with the software
   encoder and the user is told.
 
+## Library, editing and tidying
+
+* `media.rs` plans and runs the `ffmpeg` jobs (trim, GIF, compress, convert) with progress and cancel; output goes to
+  `Name (suffix).ext` through a `.writing.` file that is renamed when done, and never over an existing file.
+* `tidy.rs` keeps tags and favourites in `~/.config/halvex/library.json` (by file name) and decides what a clean-up
+  *would* remove. The caller moves those files to the trash; nothing is ever deleted for good.
+* `report.rs` writes the problem report with the home folder, user name and device addresses replaced.
+* `update.rs` asks GitHub for the latest release through `curl`; `HALVEX_UPDATE_URL` replaces the address (tests).
+* Debug hooks: `HALVEX_LIB_ACTION=cut|gif|compress|convert` (with `HALVEX_OPEN`), `HALVEX_CLEANUP=review|confirm`,
+  `HALVEX_ABOUT=update|report|export:<file>|import:<file>`.
+
+## Desktops
+
+`halvex_core::desktop` decides once from the environment: `Niri` (`NIRI_SOCKET`), `Kde` (`XDG_CURRENT_DESKTOP`,
+`XDG_SESSION_DESKTOP` or `DESKTOP_SESSION` naming KDE or Plasma) or `Other`. It gives the monitor list
+(niri IPC, or `kscreen-doctor -j` for KDE, where sizes are divided by the scale and rotated monitors swap sides).
+
+* Screenshots: niri and others use `grim` per monitor. KWin has no per-monitor capture protocol, so on KDE
+  `spectacle --background --fullscreen` takes the whole desktop and `workspace_crops` cuts each monitor out of it by
+  position (one scale across monitors is assumed).
+* Window screenshots: niri's own pick-and-capture; KDE takes the active window with `spectacle`.
+* Keys: niri gets keybinds in `halvex.kdl`. On KDE `keys.rs` registers the actions with the GlobalShortcuts portal
+  (after `register_host_app`, so the portal knows the application id) and turns each press into the matching command.
+* The screen feed asks for GPU buffers (DMA-BUF) first and, if that cannot be negotiated, takes ordinary frames
+  (`Feed::open`). niri only offers DMA-BUF; a compositor that offers only shared memory needs the second form.
+
 ## Niri integration
 
 * Layer-shell surfaces: `halvex-panel`, `halvex-indicator`, `halvex-countdown`, `halvex-selection`.
@@ -125,5 +151,5 @@ A thread watches the bus plus a once-a-second health check:
 * Playback opens the file in the default player (`xdg-open`); there is no built-in player.
 * Debug builds only: `HALVEX_OPEN`, `HALVEX_SETTINGS_PAGE`, `HALVEX_VIEW`, `HALVEX_FORCE_PANEL`, `HALVEX_TEST_REGION`, `HALVEX_TEST_CONFIRM`, `HALVEX_PAGE`, `HALVEX_TAB`,
   and for the editor `HALVEX_TEST_IMAGE` (use a PNG instead of the screen), `HALVEX_SNIP_SELECT`, `HALVEX_SNIP_DEMO`,
-  `HALVEX_SNIP_ACTION` (`copy`, `save`, `pin`, `edit`, `text`, `qr`), `HALVEX_SNIP_WAIT`, `HALVEX_SNIP_SHOT` for screenshots, `HALVEX_EDIT_FILE` to open a picture in the editor window, `HALVEX_TRAY_STATE` to show a tray state, `HALVEX_SNIP_BAR=x,y` to place the screenshot toolbar.
+  `HALVEX_SNIP_ACTION` (`copy`, `save`, `pin`, `edit`, `text`, `qr`), `HALVEX_SNIP_WAIT`, `HALVEX_SNIP_SHOT` for screenshots, `HALVEX_EDIT_FILE` to open a picture in the editor window, `HALVEX_TRAY_STATE` to show a tray state, `HALVEX_SNIP_BAR=x,y` to place the screenshot toolbar, `HALVEX_WINDOW_OP=minimize|maximize` to do a window action after 3 s, `HALVEX_NO_KEYS` to keep a test copy from registering KDE shortcuts, `HALVEX_AUDIO_TEST=mic|system` with `HALVEX_AUDIO_TONE=<hertz>` to start the audio test on a synthetic tone.
 * Audio sources that fail mid-recording (for example a Bluetooth headset switching mode) are restarted up to 8 times.

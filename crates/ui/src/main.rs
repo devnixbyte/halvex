@@ -4,6 +4,7 @@ mod app;
 mod cli;
 mod ext;
 mod icons;
+mod keys;
 mod library;
 mod notify;
 mod palette;
@@ -83,6 +84,8 @@ fn main() -> ExitCode {
         .subscription(app::subscription)
         .theme(app::theme)
         .title(app::title)
+        .scale_factor(app::scale_factor)
+        .default_font(style::family())
         .style(|app, _| iced::theme::Style { background_color: iced::Color::TRANSPARENT, text_color: app.look.text })
         .settings(Settings {
             id: Some(halvex_core::niri::APP_ID.into()),

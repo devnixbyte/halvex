@@ -3,7 +3,7 @@
 use iced::widget::svg::Handle;
 use std::{collections::HashMap, sync::OnceLock};
 
-const ICONS: [(&str, &[u8]); 54] = [
+const ICONS: [(&str, &[u8]); 62] = [
     ("cursor", include_bytes!("../assets/icons/nr-cursor-symbolic.svg")),
     ("arrow", include_bytes!("../assets/icons/nr-arrow-symbolic.svg")),
     ("square", include_bytes!("../assets/icons/nr-square-symbolic.svg")),
@@ -26,6 +26,14 @@ const ICONS: [(&str, &[u8]); 54] = [
     ("chevron-down", include_bytes!("../assets/icons/nr-chevron-down-symbolic.svg")),
     ("clock", include_bytes!("../assets/icons/nr-clock-symbolic.svg")),
     ("close", include_bytes!("../assets/icons/nr-close-symbolic.svg")),
+    ("minimize", include_bytes!("../assets/icons/nr-minimize-symbolic.svg")),
+    ("star", include_bytes!("../assets/icons/nr-star-symbolic.svg")),
+    ("star-fill", include_bytes!("../assets/icons/nr-star-fill-symbolic.svg")),
+    ("tag", include_bytes!("../assets/icons/nr-tag-symbolic.svg")),
+    ("win-minimize", include_bytes!("../assets/icons/win-minimize.svg")),
+    ("win-maximize", include_bytes!("../assets/icons/win-maximize.svg")),
+    ("win-close", include_bytes!("../assets/icons/win-close.svg")),
+    ("maximize", include_bytes!("../assets/icons/nr-maximize-symbolic.svg")),
     ("dashboard", include_bytes!("../assets/icons/nr-dashboard-symbolic.svg")),
     ("external", include_bytes!("../assets/icons/nr-external-symbolic.svg")),
     ("folder", include_bytes!("../assets/icons/nr-folder-symbolic.svg")),

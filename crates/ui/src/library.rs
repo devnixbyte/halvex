@@ -6,10 +6,86 @@ use crate::{
 };
 use iced::{widget::image, Task};
 use halvex_core::{
+    config::Container,
+    media::{self, Squeeze},
     recording,
     storage::{self, Entry, MediaInfo},
+    tidy::Index,
 };
-use std::{path::PathBuf, time::SystemTime};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::SystemTime,
+};
+
+/// Which recordings the list shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Filter {
+    All,
+    Favorites,
+    Tag(String),
+}
+
+/// What an edit or export makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Make {
+    Cut,
+    Gif,
+    Compress,
+    Convert,
+}
+
+/// The options of the edit and export panel for the recording that is open.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Edit {
+    pub start: f64,
+    pub end: f64,
+    /// Cut on the exact frame (re-encodes) instead of the nearest key frame (instant).
+    pub exact: bool,
+    pub gif_fps: u32,
+    pub gif_width: u32,
+    pub squeeze: Squeeze,
+    /// 0 keeps the size.
+    pub height: u32,
+    pub container: Container,
+}
+
+impl Default for Edit {
+    fn default() -> Self {
+        Self { start: 0.0, end: 0.0, exact: true, gif_fps: 15, gif_width: 640, squeeze: Squeeze::Balanced, height: 0, container: Container::Mp4 }
+    }
+}
+
+/// Work in progress: what it is, how far it is, and the switch that stops it.
+pub struct Running {
+    pub label: String,
+    pub progress: f32,
+    pub cancel: Arc<AtomicBool>,
+}
+
+/// The first and last frame of the part to keep, as small pictures.
+#[derive(Clone, Default)]
+pub struct Frames {
+    pub start: Option<image::Handle>,
+    pub end: Option<image::Handle>,
+}
+
+/// `file:///…` as the clipboard wants it, with the characters a path may hold but a URI may not escaped.
+pub fn uri_list(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut out = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out.push_str("\r\n");
+    out
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sort {
@@ -80,6 +156,30 @@ pub enum Msg {
     Recover,
     Refresh,
     Notice(String),
+    // Organising
+    Favorite(PathBuf),
+    TagInput(String),
+    AddTags(PathBuf),
+    RemoveTag(PathBuf, String),
+    SetFilter(Filter),
+    // Editing and exporting
+    EditStart(f64),
+    EditEnd(f64),
+    /// A slider was let go: show the frames at the new ends.
+    EditRelease,
+    EditExact(bool),
+    GifFps(u32),
+    GifWidth(u32),
+    SetSqueeze(Squeeze),
+    SetHeight(u32),
+    SetContainer(Container),
+    Make(PathBuf, Make),
+    JobProgress(f32),
+    JobDone(Result<PathBuf, String>),
+    CancelJob,
+    Preview(PathBuf, Option<PathBuf>, Option<PathBuf>),
+    CopyFile(PathBuf),
+    CopyPath(PathBuf),
 }
 
 pub enum Outcome {
@@ -106,6 +206,12 @@ pub struct State {
     pub open: Option<PathBuf>,
     pub rename: Option<(PathBuf, String)>,
     pub confirm_delete: Option<PathBuf>,
+    pub index: Index,
+    pub filter: Filter,
+    pub tag_input: String,
+    pub edit: Edit,
+    pub running: Option<Running>,
+    pub frames: Frames,
     revision: u64,
 }
 
@@ -124,6 +230,12 @@ impl State {
             open: None,
             rename: None,
             confirm_delete: None,
+            index: Index::load(),
+            filter: Filter::All,
+            tag_input: String::new(),
+            edit: Edit::default(),
+            running: None,
+            frames: Frames::default(),
             revision: 0,
         }
     }
@@ -138,12 +250,15 @@ impl State {
         let mut list: Vec<&Item> = self
             .items
             .iter()
+            .filter(|i| match &self.filter {
+                Filter::All => true,
+                Filter::Favorites => self.index.is_favorite(&i.entry.path),
+                Filter::Tag(tag) => self.index.meta(&i.entry.path).tags.contains(tag),
+            })
             .filter(|i| {
                 query.is_empty()
-                    || i.entry
-                        .path
-                        .file_stem()
-                        .is_some_and(|s| s.to_string_lossy().to_lowercase().contains(&query))
+                    || i.entry.path.file_stem().is_some_and(|s| s.to_string_lossy().to_lowercase().contains(&query))
+                    || self.index.meta(&i.entry.path).tags.iter().any(|t| t.contains(&query))
             })
             .collect();
         let seconds = |i: &Item| i.info.as_ref().map_or(0.0, |m| m.seconds);
@@ -179,6 +294,64 @@ impl State {
             }
         });
         Task::none()
+    }
+
+    fn save_index(&self) {
+        if let Err(e) = self.index.save() {
+            tracing::warn!("could not save tags and favourites: {e}");
+        }
+    }
+
+    /// Cuts the first and last frame of the part to keep out of the recording, in the background.
+    fn preview(&self, path: &Path) -> Task<Message> {
+        let (path, start, end) = (path.to_path_buf(), self.edit.start, (self.edit.end - 0.1).max(self.edit.start));
+        std::thread::spawn(move || {
+            let (a, b) = (media::frame_at(&path, start), media::frame_at(&path, end));
+            ext::emit(Message::Library(Msg::Preview(path, a, b)));
+        });
+        Task::none()
+    }
+
+    /// Starts an edit or export of the recording at `path`.
+    fn make(&mut self, path: &Path, what: Make) -> Option<Outcome> {
+        if self.running.is_some() {
+            return Some(Outcome::Notice("Wait for the current job to finish, or cancel it.".into()));
+        }
+        let info = self.item(&path.to_path_buf()).and_then(|i| i.info.clone())?;
+        let e = &self.edit;
+        let job = match what {
+            Make::Cut => media::Job::Trim { start: e.start, end: e.end, exact: e.exact },
+            Make::Gif => media::Job::Gif { start: e.start, end: e.end, fps: e.gif_fps, width: e.gif_width },
+            Make::Compress => media::Job::Compress { squeeze: e.squeeze, max_height: e.height, container: e.container },
+            Make::Convert => media::Job::Convert { container: e.container },
+        };
+        let plan = match media::plan(path, &job, &info) {
+            Ok(plan) => plan,
+            Err(e) => return Some(Outcome::Notice(format!("{e:#}"))),
+        };
+        let label = match what {
+            Make::Cut => "Cutting",
+            Make::Gif => "Making a GIF",
+            Make::Compress => "Making a smaller copy",
+            Make::Convert => "Converting",
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.running = Some(Running { label: label.to_string(), progress: 0.0, cancel: cancel.clone() });
+        std::thread::spawn(move || {
+            let mut last = -1.0_f32;
+            let result = media::run(
+                &plan,
+                |p| {
+                    if p - last >= 0.01 {
+                        last = p;
+                        ext::emit(Message::Library(Msg::JobProgress(p)));
+                    }
+                },
+                &cancel,
+            );
+            ext::emit(Message::Library(Msg::JobDone(result.map_err(|e| format!("{e:#}")))));
+        });
+        None
     }
 
     pub fn update(&mut self, msg: Msg) -> (Task<Message>, Option<Outcome>) {
@@ -250,9 +423,22 @@ impl State {
                         item.info = info;
                         item.thumb = thumb.map(image::Handle::from_path);
                     }
+                    if self.open.as_ref() == Some(&path) && self.edit.end <= 0.0 {
+                        self.edit.end = self.item(&path).and_then(|i| i.info.as_ref()).map_or(0.0, |m| m.seconds);
+                        task = self.preview(&path);
+                    }
                 }
             }
-            Msg::Open(path) => self.open = Some(path),
+            Msg::Open(path) => {
+                let seconds = self.item(&path).and_then(|i| i.info.as_ref()).map_or(0.0, |m| m.seconds);
+                self.edit = Edit { end: seconds, container: container_of(&path), ..Edit::default() };
+                self.frames = Frames::default();
+                self.tag_input.clear();
+                self.open = Some(path.clone());
+                if seconds > 0.0 {
+                    task = self.preview(&path);
+                }
+            }
             Msg::Close => {
                 self.open = None;
                 self.rename = None;
@@ -278,6 +464,8 @@ impl State {
                 if let Some((path, stem)) = self.rename.take() {
                     match storage::rename(&path, &stem) {
                         Ok(new_path) => {
+                            self.index.renamed(&path, &new_path);
+                            self.save_index();
                             if self.open.as_ref() == Some(&path) {
                                 self.open = Some(new_path);
                             }
@@ -293,6 +481,8 @@ impl State {
                 if let Some(path) = self.confirm_delete.take() {
                     match trash::delete(&path) {
                         Ok(()) => {
+                            self.index.forget(&path);
+                            self.save_index();
                             if self.open.as_ref() == Some(&path) {
                                 self.open = None;
                             }
@@ -325,6 +515,84 @@ impl State {
                 self.unfinished.retain(|p| p.exists());
                 outcome = Some(Outcome::Notice(text));
             }
+            Msg::Favorite(path) => {
+                let now = !self.index.is_favorite(&path);
+                self.index.set_favorite(&path, now);
+                self.save_index();
+            }
+            Msg::TagInput(text) => self.tag_input = text,
+            Msg::AddTags(path) => {
+                let text = std::mem::take(&mut self.tag_input);
+                for tag in text.split(',') {
+                    self.index.add_tag(&path, tag);
+                }
+                self.save_index();
+            }
+            Msg::RemoveTag(path, tag) => {
+                self.index.remove_tag(&path, &tag);
+                self.save_index();
+                if matches!(&self.filter, Filter::Tag(t) if self.index.tags().iter().all(|(x, _)| x != t)) {
+                    self.filter = Filter::All;
+                }
+            }
+            Msg::SetFilter(filter) => self.filter = filter,
+            Msg::EditStart(v) => {
+                self.edit.start = v.min(self.edit.end - 0.2).max(0.0);
+            }
+            Msg::EditEnd(v) => {
+                let total = self.open.as_ref().and_then(|p| self.item(p)).and_then(|i| i.info.as_ref()).map_or(v, |m| m.seconds);
+                self.edit.end = v.max(self.edit.start + 0.2).min(total.max(0.2));
+            }
+            Msg::EditRelease => {
+                if let Some(path) = self.open.clone() {
+                    task = self.preview(&path);
+                }
+            }
+            Msg::EditExact(v) => self.edit.exact = v,
+            Msg::GifFps(v) => self.edit.gif_fps = v,
+            Msg::GifWidth(v) => self.edit.gif_width = v,
+            Msg::SetSqueeze(v) => self.edit.squeeze = v,
+            Msg::SetHeight(v) => self.edit.height = v,
+            Msg::SetContainer(v) => self.edit.container = v,
+            Msg::Make(path, what) => outcome = self.make(&path, what),
+            Msg::JobProgress(p) => {
+                if let Some(run) = &mut self.running {
+                    run.progress = p;
+                }
+            }
+            Msg::JobDone(result) => {
+                self.running = None;
+                task = self.refresh();
+                outcome = Some(Outcome::Notice(match result {
+                    Ok(path) => format!("Saved {}", path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())),
+                    Err(e) if e == "cancelled" => "Cancelled. Nothing was saved.".to_string(),
+                    Err(e) => format!("Could not finish: {e}"),
+                }));
+            }
+            Msg::CancelJob => {
+                if let Some(run) = &self.running {
+                    run.cancel.store(true, Ordering::SeqCst);
+                }
+            }
+            Msg::Preview(path, start, end) => {
+                // Only for the recording that is open now; a late answer for another one is dropped.
+                if self.open.as_ref() == Some(&path) {
+                    self.frames = Frames {
+                        start: start.map(image::Handle::from_path),
+                        end: end.map(image::Handle::from_path),
+                    };
+                }
+            }
+            Msg::CopyFile(path) => {
+                std::thread::spawn(move || {
+                    let text = match crate::snip::clipboard_files(&uri_list(&path)) {
+                        Ok(()) => "Copied the file. Paste it into a chat or a folder.".to_string(),
+                        Err(e) => format!("Could not copy: {e}"),
+                    };
+                    ext::emit(Message::Library(Msg::Notice(text)));
+                });
+            }
+            Msg::CopyPath(path) => return (iced::clipboard::write(path.display().to_string()), Some(Outcome::Notice("Copied the file's location".into()))),
         }
         (task, outcome)
     }
@@ -359,7 +627,68 @@ fn list_shots(revision: u64, have: &[(PathBuf, u64)]) {
 
 fn thumbnail(path: &std::path::Path) -> Option<image::Handle> {
     let img = ::image::open(path).ok()?.to_rgba8();
-    let (w, h) = (480, (u64::from(img.height()) * 480 / u64::from(img.width().max(1))).max(1) as u32);
-    let small = ::image::imageops::thumbnail(&img, w, h);
+    // Cut the middle 16:9 out of the picture, so every card is the same shape whatever the screenshot was.
+    let (iw, ih) = (img.width().max(1), img.height().max(1));
+    let (cw, ch) = if u64::from(iw) * 9 > u64::from(ih) * 16 { ((u64::from(ih) * 16 / 9).max(1) as u32, ih) } else { (iw, (u64::from(iw) * 9 / 16).max(1) as u32) };
+    let cut = ::image::imageops::crop_imm(&img, (iw - cw) / 2, (ih - ch) / 2, cw, ch).to_image();
+    let small = ::image::imageops::thumbnail(&cut, 480, 270);
     Some(image::Handle::from_rgba(small.width(), small.height(), small.into_raw()))
+}
+
+fn container_of(path: &Path) -> Container {
+    match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("mkv") => Container::Mkv,
+        Some("webm") => Container::Webm,
+        _ => Container::Mp4,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_becomes_a_clipboard_uri() {
+        assert_eq!(uri_list(Path::new("/home/a/Videos/My clip (1).mp4")), "file:///home/a/Videos/My%20clip%20%281%29.mp4\r\n");
+        assert_eq!(uri_list(Path::new("/x/é.mp4")), "file:///x/%C3%A9.mp4\r\n");
+    }
+
+    #[test]
+    fn the_cut_never_crosses_itself_or_leaves_the_clip() {
+        let mut st = State::new(PathBuf::from("/nonexistent"));
+        let path = PathBuf::from("/v/a.mp4");
+        st.items.push(Item {
+            entry: Entry { path: path.clone(), size: 1, modified: SystemTime::UNIX_EPOCH },
+            info: Some(MediaInfo { seconds: 10.0, ..Default::default() }),
+            thumb: None,
+        });
+        st.open = Some(path);
+        st.edit.end = 10.0;
+        let _ = st.update(Msg::EditStart(9.9));
+        assert!(st.edit.start <= st.edit.end - 0.2 + 1e-9);
+        let _ = st.update(Msg::EditEnd(50.0));
+        assert_eq!(st.edit.end, 10.0);
+        let _ = st.update(Msg::EditStart(2.0));
+        let _ = st.update(Msg::EditEnd(1.0));
+        assert!(st.edit.end >= 2.2 - 1e-9);
+    }
+
+    #[test]
+    fn favourites_and_tags_filter_the_list() {
+        let mut st = State::new(PathBuf::from("/nonexistent"));
+        st.index = Index::default();
+        let (a, b) = (PathBuf::from("/v/a.mp4"), PathBuf::from("/v/b.mp4"));
+        for p in [&a, &b] {
+            st.items.push(Item { entry: Entry { path: p.clone(), size: 1, modified: SystemTime::UNIX_EPOCH }, info: None, thumb: None });
+        }
+        st.index.set_favorite(&a, true);
+        st.index.add_tag(&b, "demo");
+        st.filter = Filter::Favorites;
+        assert_eq!(st.visible().len(), 1);
+        st.filter = Filter::Tag("demo".into());
+        assert_eq!(st.visible()[0].entry.path, b);
+        st.filter = Filter::All;
+        st.query = "demo".into();
+        assert_eq!(st.visible().len(), 1, "the search also looks at tags");
+    }
 }

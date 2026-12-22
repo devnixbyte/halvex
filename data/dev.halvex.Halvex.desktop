@@ -2,12 +2,12 @@
 Type=Application
 Name=Halvex
 GenericName=Screen Recorder and Screenshot Tool
-Comment=Record your screen, or capture, mark up and pin screenshots, on niri
+Comment=Record your screen, or capture, mark up and pin screenshots, on niri and KDE Plasma
 Exec=halvex
 Icon=dev.halvex.Halvex
 Terminal=false
 Categories=AudioVideo;Recorder;
-Keywords=screen;recorder;screencast;capture;screenshot;annotate;ocr;niri;wayland;
+Keywords=screen;recorder;screencast;capture;screenshot;annotate;ocr;niri;kde;plasma;wayland;
 StartupNotify=true
 StartupWMClass=dev.halvex.Halvex
 Actions=Toggle;Region;Screenshot;Library;

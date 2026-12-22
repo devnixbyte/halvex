@@ -131,6 +131,10 @@ pub struct Appearance {
     /// Corner radius in pixels, 4 to 20.
     pub radius: u32,
     pub density: Density,
+    /// How large the whole window is drawn, in percent (80 to 160).
+    pub zoom: u32,
+    /// How large the text is, in percent of its normal size (85 to 150), on top of the zoom.
+    pub text_size: u32,
 }
 
 impl Default for Appearance {
@@ -142,6 +146,8 @@ impl Default for Appearance {
             borders: 50,
             radius: 12,
             density: Density::Comfortable,
+            zoom: 100,
+            text_size: 100,
         }
     }
 }
@@ -158,6 +164,8 @@ impl Appearance {
         self.contrast = self.contrast.clamp(-10, 10);
         self.borders = self.borders.min(100);
         self.radius = self.radius.clamp(4, 20);
+        self.zoom = self.zoom.clamp(80, 160);
+        self.text_size = self.text_size.clamp(85, 150);
     }
 }
 
@@ -166,11 +174,11 @@ impl Appearance {
 pub enum PanelMode {
     /// Dot, timer, pause, stop and meters. Shown only where the video cannot contain it
     /// (outside a recorded region, or when recording a window).
-    #[default]
     Full,
     /// Small dot and timer only, with the same placement rule.
     Minimal,
-    /// Nothing on screen. Control with the shortcuts or the tray icon.
+    /// Nothing on screen. Control with the shortcuts or the tray icon. This is the default.
+    #[default]
     Hidden,
 }
 
@@ -182,6 +190,26 @@ pub enum Corner {
     BottomLeft,
     #[default]
     BottomRight,
+}
+
+/// What the automatic clean-up of old recordings may do. It does nothing unless `auto` is on, and it only
+/// ever moves files to the trash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Retention {
+    /// Clean up by itself when Halvex starts. Off unless the user turns it on.
+    pub auto: bool,
+    /// Remove recordings older than this many days; 0 keeps them whatever their age.
+    pub max_age_days: u32,
+    /// Keep the library under this many gigabytes by removing the oldest; 0 for no limit.
+    pub max_total_gb: u32,
+    pub keep_favorites: bool,
+}
+
+impl Default for Retention {
+    fn default() -> Self {
+        Self { auto: false, max_age_days: 0, max_total_gb: 0, keep_favorites: true }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -226,6 +254,13 @@ pub struct Settings {
     pub shortcuts: BTreeMap<String, String>,
     /// Portal restore tokens, keyed by source selection.
     pub restore_tokens: BTreeMap<String, String>,
+    pub retention: Retention,
+    /// Look for a newer release now and then (once a day at most). Off unless the user turns it on.
+    pub check_updates: bool,
+    /// When the last check was made, in seconds since 1970.
+    pub last_update_check: u64,
+    /// Show the recording controls even where they would be in the video.
+    pub panel_in_video: bool,
 }
 
 pub const SHORTCUT_ACTIONS: [(&str, &str, &str); 5] = [
@@ -271,6 +306,10 @@ impl Default for Settings {
                 .map(|(k, _, v)| (k.to_string(), v.to_string()))
                 .collect(),
             restore_tokens: BTreeMap::new(),
+            retention: Retention::default(),
+            check_updates: false,
+            last_update_check: 0,
+            panel_in_video: false,
         }
     }
 }
@@ -327,6 +366,25 @@ impl Settings {
         self.save_to(&config_path())
     }
 
+    /// The settings as a file to keep or share: without what belongs to this machine (screen-share
+    /// permissions) or to this moment (when updates were last looked for).
+    pub fn to_shareable(&self) -> String {
+        let mut copy = self.clone();
+        copy.restore_tokens.clear();
+        copy.last_update_check = 0;
+        toml::to_string_pretty(&copy).unwrap_or_default()
+    }
+
+    /// Reads settings from such a file. What belongs to this machine is kept as it is; everything else is
+    /// replaced, then forced into range. An unreadable file is an error and changes nothing.
+    pub fn from_shared(&self, text: &str) -> Result<Settings, String> {
+        let mut imported: Settings = toml::from_str(text).map_err(|e| format!("not a Halvex settings file: {e}"))?;
+        imported.restore_tokens = self.restore_tokens.clone();
+        imported.last_update_check = self.last_update_check;
+        imported.validate();
+        Ok(imported)
+    }
+
     pub fn save_to(&self, path: &std::path::Path) -> io::Result<()> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
@@ -341,6 +399,8 @@ impl Settings {
     pub fn validate(&mut self) {
         self.audio_offset_ms = self.audio_offset_ms.clamp(-500, 500);
         self.appearance.validate();
+        self.retention.max_age_days = self.retention.max_age_days.min(3650);
+        self.retention.max_total_gb = self.retention.max_total_gb.min(100_000);
         if ![24, 30, 60, 144].contains(&self.fps) {
             self.fps = 60;
         }
@@ -400,6 +460,35 @@ pub fn valid_shortcut(s: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn settings_travel_without_machine_specific_parts_and_come_back_in_range() {
+        let mut mine = Settings::default();
+        mine.restore_tokens.insert("k".into(), "TOKEN".into());
+        mine.last_update_check = 42;
+        let mut theirs = Settings::default();
+        theirs.fps = 144;
+        theirs.restore_tokens.insert("k".into(), "OTHER".into());
+        theirs.appearance.zoom = 999;
+        let text = theirs.to_shareable();
+        assert!(!text.contains("OTHER"));
+        let merged = mine.from_shared(&text).unwrap();
+        assert_eq!(merged.fps, 144);
+        assert_eq!(merged.appearance.zoom, 160, "out-of-range values are forced into range");
+        assert_eq!(merged.restore_tokens.get("k").map(String::as_str), Some("TOKEN"));
+        assert_eq!(merged.last_update_check, 42);
+        assert!(mine.from_shared("fps = [not toml").is_err());
+    }
+
+    #[test]
+    fn zoom_and_text_size_stay_in_range_and_old_files_get_the_defaults() {
+        let mut a = Appearance { zoom: 10, text_size: 900, ..Appearance::default() };
+        a.validate();
+        assert_eq!((a.zoom, a.text_size), (80, 150));
+        // A settings file written before these existed has neither key.
+        let old: Appearance = toml::from_str("radius = 8").unwrap();
+        assert_eq!((old.zoom, old.text_size, old.radius), (100, 100, 8));
+    }
+
     #[test]
     fn settings_of_the_former_name_are_carried_over_once() {
         let dir = std::env::temp_dir().join(format!("halvex-migrate-{}", std::process::id()));

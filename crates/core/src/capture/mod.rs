@@ -4,4 +4,4 @@ mod pipewire;
 mod portal;
 
 pub use pipewire::Feed;
-pub use portal::{open, Capture, CaptureError, CaptureStream, Kind};
+pub use portal::{open, runtime, Capture, CaptureError, CaptureStream, Kind};

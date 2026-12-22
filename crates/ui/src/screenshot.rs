@@ -2,7 +2,11 @@
 //! the editor in `snip`.
 
 use anyhow::{bail, Context, Result};
-use halvex_core::{config::Settings, niri};
+use halvex_core::{
+    config::Settings,
+    desktop::{self, Desktop},
+    niri,
+};
 use std::path::PathBuf;
 
 fn home() -> PathBuf {
@@ -36,9 +40,16 @@ pub fn next_path(settings: &Settings) -> Result<PathBuf> {
     Ok(settings.new_file_path("screen", "png"))
 }
 
-/// A screenshot of one window the user clicks on. Blocks; run off the UI thread.
+/// A screenshot of one window. Blocks; run off the UI thread. On niri the user clicks the window; on KDE
+/// it is the window that was active when the command was given (Halvex's own windows are out of the way
+/// by then), taken by spectacle.
 pub fn window(settings: &Settings) -> Result<PathBuf> {
     let path = next_path(settings)?;
+    match desktop::current() {
+        Desktop::Niri => {}
+        Desktop::Kde => return window_kde(path),
+        Desktop::Other => bail!("window screenshots are not available on this desktop"),
+    }
     let id = niri::pick_window()?.context("no window was picked")?;
     niri::screenshot_window(id, &path)?;
     // niri writes the file after replying.
@@ -49,4 +60,16 @@ pub fn window(settings: &Settings) -> Result<PathBuf> {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     bail!("niri did not write the screenshot");
+}
+
+fn window_kde(path: PathBuf) -> Result<PathBuf> {
+    let out = std::process::Command::new("spectacle")
+        .args(["--background", "--nonotify", "--activewindow", "--output"])
+        .arg(&path)
+        .output()
+        .context("window screenshots on KDE need the 'spectacle' package")?;
+    if path.metadata().is_ok_and(|m| m.len() > 0) {
+        return Ok(path);
+    }
+    bail!("spectacle did not take a picture: {}", String::from_utf8_lossy(&out.stderr).trim());
 }

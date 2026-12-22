@@ -3,7 +3,7 @@
 use crate::{
     snip::{self, Snip},
     cli::{self, Cli, Command},
-    ext, library,
+    ext, keys, library,
     notify,
     region::Rect,
     screenshot, status,
@@ -20,6 +20,7 @@ use halvex_core::{
     audio::devices::{self, AudioDevices, Camera},
     config::{Appearance, Container, Corner, Density, PanelMode, Quality, Settings, Source, Theme as ThemeChoice},
     encoder,
+    desktop,
     niri::{self, Output},
     recording::{self, AudioKind, Event, Prepared, Recorder, Region},
 };
@@ -64,6 +65,15 @@ impl<T> std::fmt::Debug for Shared<T> {
 }
 
 type PrepareResult = Result<(Prepared, BTreeMap<String, String>), String>;
+
+/// A running audio test: what is listened to, and the loudest recent peak for the marker.
+pub struct AudioTest {
+    pub system: bool,
+    /// The device it was started for; the test ends if the choice changes.
+    pub device: String,
+    pub meter: halvex_core::audio::meter::Meter,
+    pub hold_db: f64,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -136,7 +146,11 @@ impl SettingsPage {
             SettingsPage::Shortcuts => "Shortcuts",
             SettingsPage::Storage => "Storage",
             SettingsPage::Appearance => "Appearance",
-            SettingsPage::Niri => "Niri",
+            SettingsPage::Niri => match desktop::current() {
+                desktop::Desktop::Kde => "KDE",
+                desktop::Desktop::Niri => "Niri",
+                desktop::Desktop::Other => "Desktop",
+            },
             SettingsPage::About => "About",
         }
     }
@@ -176,6 +190,16 @@ pub enum Change {
     Borders(u32),
     Radius(u32),
     Density(Density),
+    Zoom(u32),
+    TextSize(u32),
+    CheckUpdates(bool),
+    PanelInVideo(bool),
+    /// All settings replaced at once (an imported file).
+    Import(Box<Settings>),
+    RetentionAuto(bool),
+    RetentionDays(u32),
+    RetentionGb(u32),
+    RetentionFavs(bool),
     Shortcut(String, String),
     ResetAppearance,
 }
@@ -214,6 +238,15 @@ impl Change {
             Change::Borders(v) => s.appearance.borders = v,
             Change::Radius(v) => s.appearance.radius = v,
             Change::Density(v) => s.appearance.density = v,
+            Change::CheckUpdates(v) => s.check_updates = v,
+            Change::PanelInVideo(v) => s.panel_in_video = v,
+            Change::Import(v) => *s = *v,
+            Change::RetentionAuto(v) => s.retention.auto = v,
+            Change::RetentionDays(v) => s.retention.max_age_days = v,
+            Change::RetentionGb(v) => s.retention.max_total_gb = v,
+            Change::RetentionFavs(v) => s.retention.keep_favorites = v,
+            Change::Zoom(v) => s.appearance.zoom = v,
+            Change::TextSize(v) => s.appearance.text_size = v,
             Change::Shortcut(action, keys) => {
                 s.shortcuts.insert(action, keys);
             }
@@ -275,6 +308,33 @@ pub enum Message {
     ToggleMore,
     PickFolder,
     InstallNiri,
+    /// About: look for a newer release, save a problem report, move settings in and out.
+    CheckUpdates,
+    UpdateChecked(Result<halvex_core::update::Outcome, String>),
+    OpenUrl(String),
+    SaveReport,
+    ReportSaved(Result<PathBuf, String>),
+    ExportSettings,
+    ExportTo(Option<PathBuf>),
+    ImportSettings,
+    ImportFrom(Option<PathBuf>),
+    /// Storage: show what the clean-up rules would move to the trash, then do it or not.
+    CleanupReview,
+    CleanupConfirm,
+    CleanupCancel,
+    /// Done at start-up when the user has switched automatic clean-up on.
+    AutoCleanup,
+    CleanupDone(Result<(usize, u64), String>),
+    /// Window actions for desktops where Halvex draws the title bar (KDE).
+    WindowMinimize,
+    WindowMaximize,
+    WindowDrag,
+    WindowResize(layershellev::ResizeEdge),
+    /// Settings → Audio: start or stop listening to the microphone (`false`) or to system audio (`true`).
+    AudioTest(bool),
+    AudioTick,
+    /// KDE: the shortcuts were registered with the desktop (or could not be).
+    KeysBound(Result<Vec<keys::Bound>, String>),
     NiriInstalled(Result<(), String>),
     ShowRecording(PathBuf),
     Copy(String),
@@ -323,6 +383,16 @@ pub struct App {
     pub niri_installed: bool,
     pub system_dark: bool,
     tray: Option<tray::Handle>,
+    /// KDE only: the keys registered with the desktop, or why that failed; `None` until it is done.
+    pub keys: Option<Result<Vec<keys::Bound>, String>>,
+    /// Settings → Audio: the input being listened to, if any.
+    pub audio_test: Option<AudioTest>,
+    /// What a clean-up would remove, while the user is looking at it.
+    pub cleanup: Option<Vec<halvex_core::tidy::Candidate>>,
+    /// About: what the last update check found, the page to get the new version from, and the last report.
+    pub update_status: Option<String>,
+    pub update_url: Option<String>,
+    pub report_path: Option<PathBuf>,
     quit_when_done: bool,
     /// The window was hidden for recording and should come back afterwards.
     restore_window: bool,
@@ -344,6 +414,11 @@ pub fn boot() -> (App, Task<Message>) {
         });
     }
     let tray = if settings.tray && !one_shot { tray::spawn() } else { None };
+    // KDE has no key-binding file to write; the desktop is asked for the keys instead.
+    // (A debug build can be told not to, so a test copy never touches the real desktop settings.)
+    if desktop::current() == desktop::Desktop::Kde && !one_shot && !(cfg!(debug_assertions) && std::env::var_os("HALVEX_NO_KEYS").is_some()) {
+        keys::start(&settings);
+    }
     cli::serve(|command| ext::emit(Message::Command(command)));
     let mut app = App {
         library: library::State::new(settings.output_dir.clone()),
@@ -373,6 +448,12 @@ pub fn boot() -> (App, Task<Message>) {
         error: None,
         system_dark,
         tray,
+        keys: None,
+        audio_test: None,
+        cleanup: None,
+        update_status: None,
+        update_url: None,
+        report_path: None,
         quit_when_done: false,
         restore_window: false,
     };
@@ -412,6 +493,79 @@ pub fn boot() -> (App, Task<Message>) {
         let wait = std::env::var("HALVEX_SNIP_SHOT_AFTER").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
         tasks.push(Task::perform(tokio::time::sleep(Duration::from_secs(wait)), |()| Message::SnipShot));
     }
+    // Looking for a newer release, only if the user has switched it on, and at most once a day.
+    let day = 24 * 3600;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if app.settings.check_updates && !one_shot && now.saturating_sub(app.settings.last_update_check) > day {
+        tasks.push(Task::perform(tokio::time::sleep(Duration::from_secs(20)), |()| Message::CheckUpdates));
+    }
+    // Automatic clean-up, only if the user has switched it on: a little after start-up, once the rest has settled.
+    if app.settings.retention.auto && !one_shot {
+        tasks.push(Task::perform(tokio::time::sleep(Duration::from_secs(12)), |()| Message::AutoCleanup));
+    }
+    // Debug builds only: run an edit on the recording named by HALVEX_OPEN after 5 s
+    // (`HALVEX_LIB_ACTION=cut|gif|compress|convert`; the cut keeps seconds 1 to 3).
+    if cfg!(debug_assertions) {
+        let what = match std::env::var("HALVEX_LIB_ACTION").as_deref() {
+            Ok("cut") => Some(library::Make::Cut),
+            Ok("gif") => Some(library::Make::Gif),
+            Ok("compress") => Some(library::Make::Compress),
+            Ok("convert") => Some(library::Make::Convert),
+            _ => None,
+        };
+        if let (Some(what), Some(path)) = (what, std::env::var_os("HALVEX_OPEN")) {
+            let path = PathBuf::from(path);
+            tasks.push(Task::perform(tokio::time::sleep(Duration::from_millis(4500)), |()| Message::Library(library::Msg::EditStart(1.0))));
+            tasks.push(Task::perform(tokio::time::sleep(Duration::from_millis(5000)), |()| Message::Library(library::Msg::EditEnd(3.0))));
+            tasks.push(Task::perform(tokio::time::sleep(Duration::from_millis(6000)), move |()| {
+                Message::Library(library::Msg::Make(path.clone(), what))
+            }));
+        }
+    }
+    // Debug builds only: `HALVEX_ABOUT=update|report|export:<file>|import:<file>` does that after 3 s.
+    if cfg!(debug_assertions) {
+        if let Ok(what) = std::env::var("HALVEX_ABOUT") {
+            let message = match what.split_once(':') {
+                Some(("export", file)) => Some(Message::ExportTo(Some(PathBuf::from(file)))),
+                Some(("import", file)) => Some(Message::ImportFrom(Some(PathBuf::from(file)))),
+                _ if what == "update" => Some(Message::CheckUpdates),
+                _ if what == "report" => Some(Message::SaveReport),
+                _ => None,
+            };
+            if let Some(message) = message {
+                tasks.push(Task::perform(tokio::time::sleep(Duration::from_secs(3)), move |()| message.clone()));
+            }
+        }
+    }
+    // Debug builds only: `HALVEX_CLEANUP=review` opens the clean-up preview after 3 s; `confirm` also accepts it after 6 s.
+    if cfg!(debug_assertions) {
+        let mode = std::env::var("HALVEX_CLEANUP").ok();
+        if mode.is_some() {
+            tasks.push(Task::perform(tokio::time::sleep(Duration::from_secs(3)), |()| Message::CleanupReview));
+        }
+        if mode.as_deref() == Some("confirm") {
+            tasks.push(Task::perform(tokio::time::sleep(Duration::from_secs(6)), |()| Message::CleanupConfirm));
+        }
+    }
+    // Debug builds only: do a window action after 3 s (`HALVEX_WINDOW_OP=minimize` or `maximize`).
+    if cfg!(debug_assertions) {
+        let message = match std::env::var("HALVEX_WINDOW_OP").as_deref() {
+            Ok("minimize") => Some(Message::WindowMinimize),
+            Ok("maximize") => Some(Message::WindowMaximize),
+            _ => None,
+        };
+        if let Some(message) = message {
+            tasks.push(Task::perform(tokio::time::sleep(Duration::from_secs(3)), move |()| message.clone()));
+        }
+    }
+    // Debug builds only: start the audio test at once (`HALVEX_AUDIO_TEST=mic` or `system`).
+    if cfg!(debug_assertions) {
+        match std::env::var("HALVEX_AUDIO_TEST").as_deref() {
+            Ok("mic") => tasks.push(Task::done(Message::AudioTest(false))),
+            Ok("system") => tasks.push(Task::done(Message::AudioTest(true))),
+            _ => {}
+        }
+    }
     // Debug builds only: open a picture in the editor window, as the library's Edit button does.
     if let Some(path) = std::env::var_os("HALVEX_EDIT_FILE").filter(|_| cfg!(debug_assertions)) {
         tasks.push(Task::done(Message::EditFile(PathBuf::from(path))));
@@ -438,7 +592,7 @@ fn load_devices() -> Task<Message> {
             tracing::warn!("{e:#}");
             AudioDevices::default()
         });
-        let outputs = niri::outputs().unwrap_or_else(|e| {
+        let outputs = desktop::outputs().unwrap_or_else(|e| {
             tracing::warn!("{e:#}");
             Vec::new()
         });
@@ -464,6 +618,55 @@ pub fn theme(app: &App, _id: Id) -> iced::Theme {
     app.look.theme()
 }
 
+/// The recordings the clean-up rules would remove now.
+fn cleanup_plan(settings: &Settings) -> Vec<halvex_core::tidy::Candidate> {
+    let policy = halvex_core::tidy::Policy {
+        max_age_days: settings.retention.max_age_days,
+        max_total_gb: settings.retention.max_total_gb,
+        keep_favorites: settings.retention.keep_favorites,
+    };
+    let entries = halvex_core::storage::scan(&settings.output_dir);
+    halvex_core::tidy::plan_cleanup(&entries, &halvex_core::tidy::Index::load(), &policy, std::time::SystemTime::now())
+}
+
+/// Moves the planned recordings to the trash (never deletes them), in the background.
+fn run_cleanup(plan: Vec<halvex_core::tidy::Candidate>) {
+    std::thread::spawn(move || {
+        let mut index = halvex_core::tidy::Index::load();
+        let (mut count, mut bytes) = (0usize, 0u64);
+        let mut failure = None;
+        for candidate in plan {
+            match trash::delete(&candidate.path) {
+                Ok(()) => {
+                    index.forget(&candidate.path);
+                    count += 1;
+                    bytes += candidate.size;
+                }
+                Err(e) => {
+                    failure = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+        let _ = index.save();
+        ext::emit(Message::CleanupDone(match failure {
+            Some(e) if count == 0 => Err(e),
+            _ => Ok((count, bytes)),
+        }));
+    });
+}
+
+/// How large a window is drawn. The settings window and the editor window follow the zoom setting; the
+/// overlays over the screen (region, screenshot, countdown, panel, pins) always stay at their real size.
+pub fn scale_factor(app: &App, id: Id) -> f32 {
+    let zoom = app.settings.appearance.zoom as f32 / 100.0;
+    match app.windows.get(&id) {
+        Some(Win::Main) => zoom,
+        Some(Win::Snip(name)) if name == Snip::WINDOW => zoom,
+        _ => 1.0,
+    }
+}
+
 pub fn subscription(app: &App) -> Subscription<Message> {
     let mut subs = vec![
         ext::subscription(),
@@ -479,6 +682,9 @@ pub fn subscription(app: &App) -> Subscription<Message> {
     ];
     if app.snip.as_ref().is_some_and(|s| s.ready() && s.stages.get() & 4 == 0) {
         subs.push(iced::window::frames().map(|_| Message::SnipFrame));
+    }
+    if app.audio_test.is_some() {
+        subs.push(iced::time::every(Duration::from_millis(50)).map(|_| Message::AudioTick));
     }
     if app.phase.is_active() || app.toast.is_some() {
         subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick));
@@ -623,15 +829,32 @@ impl App {
                 _ => state,
             };
             let seconds = elapsed as u64 / 1000;
+            // The red dot in the tray dims and brightens with the half-second tick.
+            let pulse = (elapsed / 500) % 2 == 0;
+            let countdown = match self.phase {
+                Phase::Countdown(n) => Some(n),
+                _ => None,
+            };
             tray.update(move |t: &mut tray::Tray| {
                 t.state = state;
                 t.seconds = seconds;
+                t.pulse = pulse;
+                t.countdown = countdown;
             });
         }
     }
 
     pub fn handle_message(&mut self, message: Message) -> Task<Message> {
         let task = self.handle(message);
+        // The microphone is only open while the Audio page is showing, nothing is recording, and the
+        // chosen device is the one being listened to.
+        if let Some(test) = &self.audio_test {
+            let wanted = if test.system { &self.settings.system_device } else { &self.settings.mic_device };
+            let showing = self.page == Page::Settings && self.settings_page == SettingsPage::Audio && self.main_visible();
+            if !showing || self.phase != Phase::Idle || *wanted != test.device {
+                self.audio_test = None;
+            }
+        }
         self.refresh();
         task
     }
@@ -815,6 +1038,175 @@ impl App {
                     async move { std::thread::spawn(move || niri::install(&settings).map_err(|e| format!("{e:#}"))).join().unwrap_or_else(|_| Err("failed".into())) },
                     Message::NiriInstalled,
                 )
+            }
+            Message::CheckUpdates => {
+                self.update_status = Some("Looking…".into());
+                self.update_url = None;
+                Task::perform(
+                    async { std::thread::spawn(|| halvex_core::update::check(env!("CARGO_PKG_VERSION")).map_err(|e| format!("{e:#}"))).join().unwrap_or_else(|_| Err("the check failed".into())) },
+                    Message::UpdateChecked,
+                )
+            }
+            Message::UpdateChecked(result) => {
+                use halvex_core::update::Outcome;
+                self.update_url = None;
+                self.update_status = Some(match result {
+                    Ok(Outcome::UpToDate) => "You have the latest version.".into(),
+                    Ok(Outcome::NoReleases) => "No release has been published yet.".into(),
+                    Ok(Outcome::Available { version, url }) => {
+                        self.update_url = Some(url);
+                        format!("Version {version} is available.")
+                    }
+                    Err(e) => format!("Could not check: {e}"),
+                });
+                self.settings.last_update_check = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                self.save();
+                if self.update_url.is_some() && !self.main_visible() {
+                    let text = self.update_status.clone().unwrap_or_default();
+                    notify::send("Halvex", &text, None);
+                }
+                Task::none()
+            }
+            Message::OpenUrl(url) => {
+                notify::open_url(&url);
+                Task::none()
+            }
+            Message::SaveReport => {
+                let settings = self.settings.clone();
+                Task::perform(
+                    async move { std::thread::spawn(move || halvex_core::report::save(&settings).map_err(|e| e.to_string())).join().unwrap_or_else(|_| Err("the report failed".into())) },
+                    Message::ReportSaved,
+                )
+            }
+            Message::ReportSaved(result) => {
+                match result {
+                    Ok(path) => {
+                        self.say(&format!("Report saved: {}", path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())), ToastKind::Info);
+                        notify::open(path.parent().unwrap_or(&path));
+                        self.report_path = Some(path);
+                    }
+                    Err(e) => self.error(&format!("Could not save the report: {e}")),
+                }
+                Task::none()
+            }
+            Message::ExportSettings => Task::perform(views::pick_save_file("Save the settings", "halvex-settings.toml"), Message::ExportTo),
+            Message::ExportTo(path) => {
+                if let Some(path) = path {
+                    match std::fs::write(&path, self.settings.to_shareable()) {
+                        Ok(()) => self.say("Settings saved to the file", ToastKind::Info),
+                        Err(e) => self.error(&format!("Could not save the settings: {e}")),
+                    }
+                }
+                Task::none()
+            }
+            Message::ImportSettings => Task::perform(views::pick_open_file("Choose a Halvex settings file"), Message::ImportFrom),
+            Message::ImportFrom(path) => {
+                let Some(path) = path else { return Task::none() };
+                match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| self.settings.from_shared(&t)) {
+                    Ok(imported) => {
+                        let task = self.apply(Change::Import(Box::new(imported)));
+                        self.say("Settings imported", ToastKind::Info);
+                        task
+                    }
+                    Err(e) => {
+                        self.error(&format!("Could not import: {e}"));
+                        Task::none()
+                    }
+                }
+            }
+            Message::CleanupReview => {
+                let plan = cleanup_plan(&self.settings);
+                if plan.is_empty() {
+                    self.say("Nothing to remove under these rules.", ToastKind::Info);
+                    self.cleanup = None;
+                } else {
+                    self.cleanup = Some(plan);
+                }
+                Task::none()
+            }
+            Message::CleanupCancel => {
+                self.cleanup = None;
+                Task::none()
+            }
+            Message::CleanupConfirm => {
+                let Some(plan) = self.cleanup.take() else { return Task::none() };
+                run_cleanup(plan);
+                Task::none()
+            }
+            Message::AutoCleanup => {
+                if self.settings.retention.auto && self.phase == Phase::Idle {
+                    let plan = cleanup_plan(&self.settings);
+                    if !plan.is_empty() {
+                        run_cleanup(plan);
+                    }
+                }
+                Task::none()
+            }
+            Message::CleanupDone(result) => {
+                match result {
+                    Ok((count, bytes)) => {
+                        let text = format!("Moved {count} {} to the trash ({})", if count == 1 { "recording" } else { "recordings" }, views::format_size(bytes));
+                        self.say(&text, ToastKind::Info);
+                        if self.settings.notifications {
+                            notify::send("Halvex", &text, None);
+                        }
+                    }
+                    Err(e) => self.error(&format!("Clean-up stopped: {e}")),
+                }
+                self.library.index = halvex_core::tidy::Index::load();
+                self.library.refresh()
+            }
+            Message::WindowMinimize => {
+                layershellev::request_toplevel(layershellev::ToplevelRequest::Minimize);
+                Task::none()
+            }
+            Message::WindowMaximize => {
+                layershellev::request_toplevel(layershellev::ToplevelRequest::ToggleMaximize);
+                Task::none()
+            }
+            Message::WindowDrag => {
+                layershellev::request_toplevel(layershellev::ToplevelRequest::Move);
+                Task::none()
+            }
+            Message::WindowResize(edge) => {
+                layershellev::request_toplevel(layershellev::ToplevelRequest::Resize(edge));
+                Task::none()
+            }
+            Message::AudioTest(system) => {
+                let running = self.audio_test.as_ref().is_some_and(|t| t.system == system);
+                self.audio_test = None;
+                if !running && self.phase == Phase::Idle {
+                    let device = if system { self.settings.system_device.clone() } else { self.settings.mic_device.clone() };
+                    // Debug builds only: `HALVEX_AUDIO_TONE=<hertz>` listens to a synthetic tone instead.
+                    let tone = std::env::var("HALVEX_AUDIO_TONE").ok().filter(|_| cfg!(debug_assertions));
+                    let started = match tone {
+                        Some(hz) => halvex_core::audio::meter::Meter::with_source(
+                            &format!("audiotestsrc is-live=true wave=sine freq={hz} volume=0.5"),
+                            |_| Ok(()),
+                        ),
+                        None => halvex_core::audio::meter::start(&device, system),
+                    };
+                    match started {
+                        Ok(meter) => {
+                            self.audio_test = Some(AudioTest { system, device, meter, hold_db: halvex_core::audio::meter::FLOOR_DB });
+                        }
+                        Err(e) => self.error(&format!("Could not start the audio test: {e:#}")),
+                    }
+                }
+                Task::none()
+            }
+            Message::AudioTick => {
+                if let Some(test) = &mut self.audio_test {
+                    if let Ok(reading) = test.meter.reading() {
+                        let floor = halvex_core::audio::meter::FLOOR_DB;
+                        test.hold_db = if reading.peak_db > test.hold_db { reading.peak_db } else { (test.hold_db - 0.7).max(floor) };
+                    }
+                }
+                Task::none()
+            }
+            Message::KeysBound(result) => {
+                self.keys = Some(result);
+                Task::none()
             }
             Message::NiriInstalled(result) => {
                 match result {
@@ -1022,7 +1414,7 @@ impl App {
     /// Freezes the screen and opens the screenshot editor once the pictures are taken.
     fn start_snip(&mut self) -> Task<Message> {
         if self.outputs.is_empty() {
-            self.outputs = niri::outputs().unwrap_or_default();
+            self.outputs = desktop::outputs().unwrap_or_default();
         }
         if self.outputs.is_empty() {
             return self.fail("No monitor was found");
@@ -1263,7 +1655,7 @@ impl App {
     fn select_region(&mut self) -> Task<Message> {
         let hide = self.hide_for_capture();
         if self.outputs.is_empty() {
-            self.outputs = niri::outputs().unwrap_or_default();
+            self.outputs = desktop::outputs().unwrap_or_default();
         }
         if self.outputs.is_empty() {
             let failed = self.fail("No monitor was found");
@@ -1383,11 +1775,11 @@ impl App {
         let mut tasks = Vec::new();
         if self.settings.panel != PanelMode::Hidden {
             // Only where the video cannot contain it; otherwise nothing is drawn.
-            let placed = views::placement(&self.settings, recorder.plan(), &self.outputs)
+            let placed = views::spot(&self.settings, recorder.plan(), &self.outputs)
                 // Debug builds only: show the panel anyway, to look at it.
-                .or_else(|| (cfg!(debug_assertions) && std::env::var_os("HALVEX_FORCE_PANEL").is_some()).then_some(self.settings.panel_corner));
+                .or_else(|| (cfg!(debug_assertions) && std::env::var_os("HALVEX_FORCE_PANEL").is_some()).then(|| views::Spot { corner: self.settings.panel_corner, output: None }));
             match placed {
-                Some(corner) => tasks.push(self.open_panel(corner)),
+                Some(spot) => tasks.push(self.open_panel(spot)),
                 None => tracing::info!("no place for the panel outside the recording; not shown"),
             }
         }
@@ -1397,7 +1789,8 @@ impl App {
         Task::batch(tasks)
     }
 
-    fn open_panel(&mut self, corner: Corner) -> Task<Message> {
+    fn open_panel(&mut self, spot: views::Spot) -> Task<Message> {
+        let corner = spot.corner;
         let (w, h) = views::panel_size(self.settings.panel);
         let anchor = match corner {
             Corner::TopLeft => Anchor::Top | Anchor::Left,
@@ -1405,7 +1798,9 @@ impl App {
             Corner::BottomLeft => Anchor::Bottom | Anchor::Left,
             Corner::BottomRight => Anchor::Bottom | Anchor::Right,
         };
-        let output_option = if self.settings.monitor.is_empty() {
+        let output_option = if let Some(name) = spot.output {
+            OutputOption::OutputName(name)
+        } else if self.settings.monitor.is_empty() {
             OutputOption::LastOutput
         } else {
             OutputOption::OutputName(self.settings.monitor.clone())

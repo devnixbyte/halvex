@@ -9,7 +9,7 @@ use crate::{
     capture::{self, Capture, Kind},
     config::{Quality, Settings, Source},
     encoder,
-    niri::{self, Output},
+    niri::Output,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use std::os::fd::AsRawFd;
@@ -242,7 +242,7 @@ pub fn prepare(settings: &mut Settings, region: Option<Region>) -> Result<Prepar
     };
     let outputs = match settings.source {
         Source::Window => Vec::new(),
-        _ => niri::outputs()?,
+        _ => crate::desktop::outputs()?,
     };
     let key = token_key(settings, region.as_ref(), &outputs);
     let token = key.as_ref().and_then(|k| settings.restore_tokens.get(k).cloned());

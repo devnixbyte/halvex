@@ -15,12 +15,22 @@ for p in vulkan-icd-loader libxkbcommon gstreamer gst-plugins-base gst-plugins-g
          pipewire wireplumber xdg-desktop-portal ffmpeg cargo pkgconf; do
   need_pkg "$p"
 done
-if ! pacman -Qq xdg-desktop-portal-gnome >/dev/null 2>&1; then
-  echo "note: xdg-desktop-portal-gnome is the portal backend niri documents for screencasting."
+if [ "${XDG_CURRENT_DESKTOP#*KDE}" != "$XDG_CURRENT_DESKTOP" ] && [ -z "$NIRI_SOCKET" ]; then
+  # KDE Plasma: screenshots come from spectacle, the monitor list from kscreen-doctor.
+  if ! pacman -Qq xdg-desktop-portal-kde >/dev/null 2>&1; then
+    echo "note: xdg-desktop-portal-kde provides screen sharing and global keys on KDE."
+  fi
+  for t in spectacle kscreen-doctor wl-copy; do
+    command -v "$t" >/dev/null || echo "note: '$t' is not installed; on KDE Halvex needs spectacle, libkscreen and wl-clipboard."
+  done
+else
+  if ! pacman -Qq xdg-desktop-portal-gnome >/dev/null 2>&1; then
+    echo "note: xdg-desktop-portal-gnome is the portal backend niri documents for screencasting."
+  fi
+  for t in grim wl-copy; do
+    command -v "$t" >/dev/null || echo "note: '$t' is not installed; the screenshot editor needs grim and wl-clipboard."
+  done
 fi
-for t in grim wl-copy; do
-  command -v "$t" >/dev/null || echo "note: '$t' is not installed; the screenshot editor needs grim and wl-clipboard."
-done
 for t in tesseract zbarimg; do
   command -v "$t" >/dev/null || echo "note: '$t' is not installed; copying text or QR codes from a screenshot needs tesseract and zbar."
 done

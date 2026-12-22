@@ -373,7 +373,7 @@ impl canvas::Program<Message> for Editor<'_> {
                     let here = (f64::from(p.x) / z, f64::from(p.y) / z);
                     match on_bar(origin, here) {
                         (_, true) => return mouse::Interaction::Grab,
-                        (true, false) => return mouse::Interaction::Idle,
+                        (true, false) => return mouse::Interaction::None,
                         _ => {}
                     }
                 }
@@ -679,8 +679,7 @@ fn window<'a>(app: &'a App, snip: &'a Snip) -> Element<'a, Message> {
     let frame = snip.frames.get(name).cloned();
     let s = |m: Msg| Some(Message::Snip(m));
 
-    let header = container(
-        row![
+    let mut bar = row![
             column![look.heading("Edit screenshot"), look.caption(format!("{} × {} px", w.round(), h.round()))].spacing(2),
             space().width(Length::Fill),
             icon_button(look, "undo", "Undo (Ctrl+Z)", false, snip.can_undo().then(|| Message::Snip(Msg::Undo))),
@@ -691,11 +690,16 @@ fn window<'a>(app: &'a App, snip: &'a Snip) -> Element<'a, Message> {
             separator(look),
             icon_button(look, "download", "Save (Ctrl+S)", false, s(Msg::Save)),
             copy_button(look),
-            icon_button(look, "close", "Close (Esc)", false, Some(Message::SnipClose)),
         ]
         .spacing(8)
-        .align_y(Alignment::Center),
-    )
+        .align_y(Alignment::Center);
+    // On KDE the window buttons are Halvex's own (minimize, maximize, close); on niri just a close button.
+    if look.titlebar {
+        bar = bar.push(separator(look)).push(crate::views::widgets::window_buttons(look, Message::SnipClose));
+    } else {
+        bar = bar.push(icon_button(look, "close", "Close (Esc)", false, Some(Message::SnipClose)));
+    }
+    let header = container(bar)
     .padding([10, 16])
     .width(Length::Fill)
     .style(flat(look));
@@ -762,6 +766,11 @@ fn window<'a>(app: &'a App, snip: &'a Snip) -> Element<'a, Message> {
     });
 
     let middle = row![rail(snip, look), line(look, true), area, line(look, true), inspector(snip, look)].height(Length::Fill);
+    if look.titlebar {
+        // The header is the title bar here: drag it to move the window, double-click to maximize.
+        let page = column![crate::views::widgets::draggable(header), line(look, false), middle];
+        return crate::views::widgets::resize_edges(container(page).width(Length::Fill).height(Length::Fill).style(look.window()));
+    }
     column![header, line(look, false), middle].into()
 }
 

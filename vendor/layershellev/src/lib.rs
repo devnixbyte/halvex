@@ -340,6 +340,54 @@ impl ZxdgOutputInfo {
 /// and it can set a binding, you to store the related data. like
 /// a cario_context, which is binding to the buffer on the wl_surface.
 #[allow(clippy::enum_variant_names)]
+/// Patched for Halvex: things an application with its own title bar must be able to ask of its window.
+/// They are queued here and applied to the xdg window the pointer is in (the one that was just clicked).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToplevelRequest {
+    Minimize,
+    /// Maximize, or go back if the window is maximized.
+    ToggleMaximize,
+    /// Start moving the window with the pointer (for dragging a title bar). Needs a button held down.
+    Move,
+    /// Start resizing from an edge or corner (for the borders of a window without a frame).
+    Resize(ResizeEdge),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResizeEdge {
+    Top,
+    Bottom,
+    Left,
+    Right,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl From<ResizeEdge> for xdg_toplevel::ResizeEdge {
+    fn from(edge: ResizeEdge) -> Self {
+        match edge {
+            ResizeEdge::Top => Self::Top,
+            ResizeEdge::Bottom => Self::Bottom,
+            ResizeEdge::Left => Self::Left,
+            ResizeEdge::Right => Self::Right,
+            ResizeEdge::TopLeft => Self::TopLeft,
+            ResizeEdge::TopRight => Self::TopRight,
+            ResizeEdge::BottomLeft => Self::BottomLeft,
+            ResizeEdge::BottomRight => Self::BottomRight,
+        }
+    }
+}
+
+static TOPLEVEL_REQUESTS: std::sync::Mutex<Vec<ToplevelRequest>> = std::sync::Mutex::new(Vec::new());
+
+/// Asks for a window action; it is applied the next time the event loop turns.
+pub fn request_toplevel(request: ToplevelRequest) {
+    log::debug!("window request queued: {request:?}");
+    TOPLEVEL_REQUESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(request);
+}
+
 #[derive(Debug)]
 enum Shell {
     LayerShell(ZwlrLayerSurfaceV1),
@@ -452,6 +500,7 @@ impl<T> WindowStateUnitBuilder<T> {
                 binding: Default::default(),
                 becreated: Default::default(),
                 configured,
+                maximized: false,
                 // Unknown why it is 120
                 scale: 120,
                 request_flag: Default::default(),
@@ -544,6 +593,8 @@ pub struct WindowStateUnit<T> {
     becreated: bool,
     /// True after the compositor sends the initial configure for this shell role.
     configured: bool,
+    /// Patched for Halvex: whether the compositor last reported this xdg window as maximized.
+    maximized: bool,
 
     scale: u32,
     request_flag: WindowStateUnitRequestFlag,
@@ -1561,6 +1612,39 @@ impl<T> WindowState<T> {
         self.units.iter()
     }
 
+    /// Patched for Halvex: carries out the queued `ToplevelRequest`s on the xdg window the pointer is in.
+    fn apply_toplevel_requests(&mut self) {
+        let requests = std::mem::take(&mut *TOPLEVEL_REQUESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        for request in requests {
+            let is_window = |unit: &&WindowStateUnit<T>| matches!(unit.shell, Shell::XdgTopLevel(_));
+            let pointed = self.current_surface_id().and_then(|id| self.units.iter().filter(is_window).find(|u| u.id == id));
+            let Some(unit) = pointed.or_else(|| self.units.iter().find(is_window)) else { continue };
+            let Shell::XdgTopLevel((toplevel, ..)) = &unit.shell else { continue };
+            log::debug!("window request applied: {request:?} (maximized: {})", unit.maximized);
+            let grab = self.seat_back.as_ref().zip(self.button_serial.or(self.enter_serial));
+            match request {
+                ToplevelRequest::Minimize => toplevel.set_minimized(),
+                ToplevelRequest::ToggleMaximize => {
+                    if unit.maximized {
+                        toplevel.unset_maximized();
+                    } else {
+                        toplevel.set_maximized();
+                    }
+                }
+                ToplevelRequest::Move => {
+                    if let Some((seat, serial)) = grab {
+                        toplevel._move(seat, serial);
+                    }
+                }
+                ToplevelRequest::Resize(edge) => {
+                    if let Some((seat, serial)) = grab {
+                        toplevel.resize(seat, serial, edge.into());
+                    }
+                }
+            }
+        }
+    }
+
     /// get the current focused surface id
     pub fn current_surface_id(&self) -> Option<id::Id> {
         self.units
@@ -1765,10 +1849,13 @@ impl<T> Dispatch<xdg_toplevel::XdgToplevel, ()> for WindowState<T> {
     ) {
         let unit_index = state.units.iter().position(|unit| unit.shell == *surface);
         match event {
-            xdg_toplevel::Event::Configure { width, height, .. } => {
+            xdg_toplevel::Event::Configure { width, height, states } => {
                 let Some(unit_index) = unit_index else {
                     return;
                 };
+                // The states are a list of native-endian u32s; 1 is "maximized".
+                state.units[unit_index].maximized =
+                    states.chunks_exact(4).any(|s| u32::from_ne_bytes([s[0], s[1], s[2], s[3]]) == 1);
                 if width != 0 && height != 0 {
                     state.units[unit_index].size = (width as u32, height as u32);
                 }
@@ -2586,6 +2673,7 @@ impl<T: 'static> WindowState<T> {
             }
 
             window_state.handle_event(&mut *event_handler, LayerShellEvent::NormalDispatch, None);
+            window_state.apply_toplevel_requests();
             loop {
                 let mut return_data = vec![];
                 std::mem::swap(&mut window_state.return_data, &mut return_data);

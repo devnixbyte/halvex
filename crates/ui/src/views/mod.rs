@@ -3,11 +3,12 @@
 mod appearance;
 mod dashboard;
 mod library;
+mod meter;
 mod overlay;
 mod settings;
 pub mod widgets;
 
-pub use overlay::{countdown, panel, panel_size, placement, region};
+pub use overlay::{countdown, panel, panel_size, region, spot, Spot};
 
 use crate::{
     app::{App, Message, Page, Phase},
@@ -42,24 +43,11 @@ pub fn set_autostart(enabled: bool) -> std::io::Result<()> {
     )
 }
 
-/// Asks the desktop's folder chooser for a folder.
-pub async fn pick_folder(current: std::path::PathBuf) -> Option<std::path::PathBuf> {
-    use ashpd::desktop::file_chooser::SelectedFiles;
-    let _ = current;
-    let response = SelectedFiles::open_file()
-        .title("Choose the folder for recordings")
-        .directory(true)
-        .modal(false)
-        .send()
-        .await
-        .ok()?
-        .response()
-        .ok()?;
-    let uri = response.uris().first()?.clone();
-    let path = uri.as_str().strip_prefix("file://")?;
-    // The path comes percent-encoded.
-    let mut bytes = Vec::new();
+/// A `file://` address with its percent-escapes undone.
+pub fn uri_to_path(uri: &str) -> Option<std::path::PathBuf> {
+    let path = uri.strip_prefix("file://")?;
     let raw = path.as_bytes();
+    let mut bytes = Vec::new();
     let mut i = 0;
     while i < raw.len() {
         if raw[i] == b'%' && i + 2 < raw.len() + 0 {
@@ -73,6 +61,36 @@ pub async fn pick_folder(current: std::path::PathBuf) -> Option<std::path::PathB
         i += 1;
     }
     Some(std::path::PathBuf::from(String::from_utf8(bytes).ok()?))
+}
+
+/// Asks the desktop's folder chooser for a folder.
+pub async fn pick_folder(current: std::path::PathBuf) -> Option<std::path::PathBuf> {
+    use ashpd::desktop::file_chooser::SelectedFiles;
+    let _ = current;
+    let response = SelectedFiles::open_file()
+        .title("Choose the folder for recordings")
+        .directory(true)
+        .modal(false)
+        .send()
+        .await
+        .ok()?
+        .response()
+        .ok()?;
+    uri_to_path(response.uris().first()?.as_str())
+}
+
+/// Asks where to save a file, suggesting `name`.
+pub async fn pick_save_file(title: &str, name: &str) -> Option<std::path::PathBuf> {
+    use ashpd::desktop::file_chooser::SelectedFiles;
+    let response = SelectedFiles::save_file().title(title).current_name(name).modal(false).send().await.ok()?.response().ok()?;
+    uri_to_path(response.uris().first()?.as_str())
+}
+
+/// Asks for an existing file.
+pub async fn pick_open_file(title: &str) -> Option<std::path::PathBuf> {
+    use ashpd::desktop::file_chooser::SelectedFiles;
+    let response = SelectedFiles::open_file().title(title).modal(false).send().await.ok()?.response().ok()?;
+    uri_to_path(response.uris().first()?.as_str())
 }
 
 pub fn format_duration(seconds: f64) -> String {
@@ -111,20 +129,29 @@ pub fn main(app: &App) -> Element<'_, Message> {
     let frame = responsive(move |size| {
         let compact = size.width < 760.0;
         let content: Element<'_, Message> = match app.page {
-            Page::Record => dashboard::view(app, compact),
+            Page::Record => dashboard::view(app, compact, size.width - 217.0),
             Page::Library => library::view(app, compact),
             Page::Settings => settings::view(app, compact),
         };
         let close = container(action(&l, Some("close"), "", Kind::Ghost, Some(Message::CloseMain)))
             .align_right(Length::Fill)
             .padding(10);
-        row![sidebar(app, compact), container(iced::widget::space().width(1)).height(Length::Fill).style(move |_: &iced::Theme| container::Style { background: Some(iced::Background::Color(l.border)), ..Default::default() }), stack![content, close].width(Length::Fill).height(Length::Fill)].into()
+        // On KDE Halvex draws a title bar with the window buttons; on niri there is only the small close button.
+        let page: Element<'_, Message> = if l.titlebar { content } else { stack![content, close].into() };
+        let body = row![sidebar(app, compact), container(iced::widget::space().width(1)).height(Length::Fill).style(move |_: &iced::Theme| container::Style { background: Some(iced::Background::Color(l.border)), ..Default::default() }), container(page).width(Length::Fill).height(Length::Fill)];
+        if l.titlebar {
+            column![widgets::title_bar(&l, "Halvex", Message::CloseMain), body.height(Length::Fill)].into()
+        } else {
+            body.into()
+        }
     });
-    let mut layers = vec![container(frame).style(l.window()).width(Length::Fill).height(Length::Fill).into()];
+    let base = container(frame).style(l.window()).width(Length::Fill).height(Length::Fill);
+    let base: Element<'_, Message> = if l.titlebar { widgets::resize_edges(base) } else { base.into() };
+    let mut layers = vec![base];
     if let Some(toast) = &app.toast {
         let body = container(
             row![
-                text(toast.text.clone()).size(13).color(l.text),
+                text(toast.text.clone()).size(l.fs(13.0)).color(l.text),
                 button(l.icon("close", 14.0, l.text2)).padding(4).style(l.ghost()).on_press(Message::ToastDismiss)
             ]
             .spacing(12)
@@ -169,7 +196,7 @@ fn sidebar(app: &App, compact: bool) -> Element<'_, Message> {
         let color = if active { l.text } else { l.text2 };
         let mut content = row![l.icon(icon, 18.0, color)].spacing(12).align_y(Alignment::Center);
         if !compact {
-            content = content.push(text(label.to_string()).size(14));
+            content = content.push(text(label.to_string()).size(l.fs(14.0)));
         }
         button(content)
             .padding([10, if compact { 12 } else { 14 }])
@@ -227,11 +254,24 @@ pub fn record_bar<'a>(app: &'a App) -> Element<'a, Message> {
         row![
             container(l.secondary_text(status)).width(Length::Fill),
             button,
-            container(container(text(shortcut).size(12).font(crate::style::mono()).color(l.text2)).padding([4, 10]).style(l.chip())).width(Length::Fill).align_right(Length::Fill),
+            container(container(text(shortcut).size(l.fs(12.0)).font(crate::style::mono()).color(l.text2)).padding([4, 10]).style(l.chip())).width(Length::Fill).align_right(Length::Fill),
         ]
         .align_y(Alignment::Center)
         .padding([8, 24]),
     )
     .width(Length::Fill)
     .into()
+}
+
+#[cfg(test)]
+mod uri_tests {
+    use super::uri_to_path;
+    use std::path::PathBuf;
+
+    #[test]
+    fn addresses_become_paths() {
+        assert_eq!(uri_to_path("file:///home/a/My%20file%20%281%29.toml"), Some(PathBuf::from("/home/a/My file (1).toml")));
+        assert_eq!(uri_to_path("file:///x/%C3%A9"), Some(PathBuf::from("/x/é")));
+        assert_eq!(uri_to_path("https://example.org/x"), None);
+    }
 }

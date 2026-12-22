@@ -78,14 +78,30 @@ impl Feed {
         )
     }
 
+    /// GPU buffers are asked for first. A compositor that only hands out ordinary memory (KDE may, for
+    /// instance) cannot negotiate that, so the second try takes the frames as plain pictures instead.
     fn from_source(source: &str, format: &str) -> Result<Arc<Self>> {
+        match Self::open(source, format, true) {
+            Ok(feed) => Ok(feed),
+            Err(first) => {
+                tracing::warn!("screen stream with GPU buffers failed ({first:#}); trying ordinary frames");
+                Self::open(source, format, false).map_err(|second| anyhow!("{first:#}; without GPU buffers: {second:#}"))
+            }
+        }
+    }
+
+    fn open(source: &str, format: &str, gpu_buffers: bool) -> Result<Arc<Self>> {
         let drm = match format {
             "BGRx" => "XR24",
             _ => "NV12",
         };
+        let caps = if gpu_buffers {
+            format!("video/x-raw(memory:DMABuf),drm-format={drm};video/x-raw(memory:DMABuf)")
+        } else {
+            format!("video/x-raw,format={format}")
+        };
         let pipeline = gst::parse::launch(&format!(
-            "{source} ! vapostproc ! capsfilter caps=\"video/x-raw(memory:DMABuf),drm-format={drm};\
-             video/x-raw(memory:DMABuf)\" ! appsink name=sink sync=false max-buffers=2 drop=true"
+            "{source} ! vapostproc ! capsfilter caps=\"{caps}\" ! appsink name=sink sync=false max-buffers=2 drop=true"
         ))?
         .downcast::<gst::Pipeline>()
         .map_err(|_| anyhow!("not a pipeline"))?;
@@ -194,5 +210,43 @@ impl Feed {
 impl Drop for Feed {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Needs a running PipeWire and a VA-API driver, so it only runs on request
+    /// (`cargo test -p halvex-core -- --ignored`). A synthetic video node hands out frames in ordinary
+    /// memory, the way a compositor without GPU buffers would, and the feed must still start.
+    #[test]
+    #[ignore]
+    fn a_stream_in_ordinary_memory_is_accepted() {
+        gst::init().unwrap();
+        let provider = gst::parse::launch(
+            "videotestsrc is-live=true ! video/x-raw,format=BGRx,width=1280,height=720,framerate=30/1 \
+             ! pipewiresink mode=provide stream-properties=\"props,media.class=Video/Source,node.name=halvex-test-source\"",
+        )
+        .unwrap();
+        provider.set_state(gst::State::Playing).unwrap();
+        let mut node = None;
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(250));
+            let dump = std::process::Command::new("pw-dump").output().unwrap();
+            let list: serde_json::Value = serde_json::from_slice(&dump.stdout).unwrap_or_default();
+            node = list.as_array().and_then(|all| {
+                all.iter()
+                    .find(|o| o["info"]["props"]["node.name"] == "halvex-test-source")
+                    .and_then(|o| o["id"].as_u64())
+            });
+            if node.is_some() {
+                break;
+            }
+        }
+        let node = node.expect("the test node did not appear in PipeWire");
+        let feed = Feed::from_source(&format!("pipewiresrc path={node} do-timestamp=true"), "NV12");
+        let _ = provider.set_state(gst::State::Null);
+        assert_eq!(feed.expect("the feed did not start").size(), (1280, 720));
     }
 }

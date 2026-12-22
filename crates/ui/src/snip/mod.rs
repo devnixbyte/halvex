@@ -17,7 +17,11 @@ use crate::{
     style::ToastKind,
 };
 use iced::{widget::image, Task};
-use halvex_core::{config::Settings, niri::Output};
+use halvex_core::{
+    config::Settings,
+    desktop::{self, Desktop},
+    niri::Output,
+};
 use render::Frame;
 use shape::{Kind, Pt, Rgb, Shape, Tool};
 use std::{collections::HashMap, io::Write, path::PathBuf, process::{Command, Stdio}, sync::Arc};
@@ -212,16 +216,22 @@ impl Snip {
     pub fn capture(outputs: Vec<(String, (f64, f64))>, settle: std::time::Duration) {
         std::thread::spawn(move || {
             std::thread::sleep(settle);
-            let jobs: Vec<_> = outputs
-                .into_iter()
-                .map(|(name, logical)| {
-                    std::thread::spawn(move || grab(&name, logical).map(|frame| (name, frame)))
-                })
-                .collect();
-            let result: Result<Vec<_>, String> = jobs
-                .into_iter()
-                .map(|j| j.join().unwrap_or_else(|_| Err("the capture thread crashed".to_string())))
-                .collect();
+            // KDE's compositor has no per-monitor capture protocol: its own tool takes the whole desktop
+            // in one go and the monitors are cut out of that. (A test picture bypasses it.)
+            let kde = desktop::current() == Desktop::Kde && !(cfg!(debug_assertions) && std::env::var_os("HALVEX_TEST_IMAGE").is_some());
+            let result = if kde {
+                grab_kde(&outputs)
+            } else {
+                let jobs: Vec<_> = outputs
+                    .into_iter()
+                    .map(|(name, logical)| {
+                        std::thread::spawn(move || grab(&name, logical).map(|frame| (name, frame)))
+                    })
+                    .collect();
+                jobs.into_iter()
+                    .map(|j| j.join().unwrap_or_else(|_| Err("the capture thread crashed".to_string())))
+                    .collect()
+            };
             ext::emit(Message::Snip(Msg::Captured(Shared::new(result))));
         });
     }
@@ -439,6 +449,66 @@ fn grab(name: &str, logical: (f64, f64)) -> Result<Frame, String> {
     Frame::from_ppm(&out.stdout, logical)
 }
 
+/// Where each monitor sits inside a picture of the whole desktop, as `(x, y, width, height)` in picture
+/// pixels. `layout` is `(name, x, y, logical width, logical height)`. The picture covers the box around all
+/// monitors; its pixels per logical pixel are worked out from its width, so any one scale works.
+fn workspace_crops(picture: (u32, u32), layout: &[(String, i32, i32, f64, f64)]) -> Vec<(String, (u32, u32, u32, u32))> {
+    let left = layout.iter().map(|o| o.1).min().unwrap_or(0);
+    let top = layout.iter().map(|o| o.2).min().unwrap_or(0);
+    let right = layout.iter().map(|o| f64::from(o.1) + o.3).fold(0.0, f64::max);
+    let bottom = layout.iter().map(|o| f64::from(o.2) + o.4).fold(0.0, f64::max);
+    let k = f64::from(picture.0) / (right - f64::from(left)).max(1.0);
+    let k_y = f64::from(picture.1) / (bottom - f64::from(top)).max(1.0);
+    let k = if (k - k_y).abs() < 0.05 { k } else { k.min(k_y) };
+    layout
+        .iter()
+        .map(|(name, x, y, w, h)| {
+            let px = (f64::from(x - left) * k).round() as u32;
+            let py = (f64::from(y - top) * k).round() as u32;
+            let pw = ((w * k).round() as u32).min(picture.0.saturating_sub(px)).max(1);
+            let ph = ((h * k).round() as u32).min(picture.1.saturating_sub(py)).max(1);
+            (name.clone(), (px, py, pw, ph))
+        })
+        .collect()
+}
+
+/// KDE Plasma: spectacle (KWin's own screenshot tool) takes the whole desktop with no window or dialog,
+/// and each monitor is cut out of the picture.
+fn grab_kde(outputs: &[(String, (f64, f64))]) -> Result<Vec<(String, Frame)>, String> {
+    let dir = crate::cli::runtime_dir().unwrap_or_else(std::env::temp_dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join(format!("capture-{}.png", std::process::id()));
+    let out = Command::new("spectacle")
+        .args(["--background", "--nonotify", "--fullscreen", "--output"])
+        .arg(&path)
+        .output()
+        .map_err(|e| format!("screenshots on KDE need the 'spectacle' package ({e})"))?;
+    let picture = std::fs::read(&path);
+    let _ = std::fs::remove_file(&path);
+    let picture = picture.map_err(|_| {
+        format!("spectacle did not take a picture: {}", String::from_utf8_lossy(&out.stderr).trim())
+    })?;
+    let img = ::image::load_from_memory(&picture).map_err(|e| format!("could not read the capture: {e}"))?.to_rgba8();
+    // Where the monitors are; if that cannot be read, one monitor is the whole picture.
+    let layout: Vec<_> = match desktop::outputs() {
+        Ok(list) => list
+            .iter()
+            .filter(|o| outputs.iter().any(|(n, _)| n == &o.name))
+            .map(|o| (o.name.clone(), o.x, o.y, f64::from(o.width), f64::from(o.height)))
+            .collect(),
+        Err(_) if outputs.len() == 1 => vec![(outputs[0].0.clone(), 0, 0, outputs[0].1 .0, outputs[0].1 .1)],
+        Err(e) => return Err(format!("could not tell where the monitors are: {e}")),
+    };
+    workspace_crops((img.width(), img.height()), &layout)
+        .into_iter()
+        .map(|(name, (x, y, w, h))| {
+            let logical = outputs.iter().find(|(n, _)| *n == name).map_or((f64::from(w), f64::from(h)), |(_, l)| *l);
+            let piece = ::image::imageops::crop_imm(&img, x, y, w, h).to_image();
+            Ok((name, Frame { width: piece.width(), height: piece.height(), rgba: piece.into_raw(), logical }))
+        })
+        .collect()
+}
+
 fn pipe(command: &mut Command, data: &[u8]) -> Result<(), String> {
     let mut child = command
         .stdin(Stdio::piped())
@@ -454,6 +524,11 @@ fn pipe(command: &mut Command, data: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("could not copy: {e}"))?;
     let status = child.wait().map_err(|e| format!("could not copy: {e}"))?;
     status.success().then_some(()).ok_or_else(|| "wl-copy failed".to_string())
+}
+
+/// Puts files on the clipboard (a list of `file://` addresses), so they can be pasted into a chat or a folder.
+pub fn clipboard_files(uris: &str) -> Result<(), String> {
+    pipe(Command::new("wl-copy").args(["--type", "text/uri-list"]), uris.as_bytes())
 }
 
 pub fn clipboard_image(png: &[u8]) -> Result<(), String> {
@@ -547,6 +622,29 @@ pub fn debug_script(first_output: &str) -> Vec<(u64, Msg)> {
 #[cfg(test)]
 #[allow(unused_must_use)]
 mod tests {
+    #[test]
+    fn one_monitor_is_the_whole_desktop_picture() {
+        let crops = workspace_crops((1920, 1080), &[("eDP-1".into(), 0, 0, 1920.0, 1080.0)]);
+        assert_eq!(crops, vec![("eDP-1".to_string(), (0, 0, 1920, 1080))]);
+    }
+
+    #[test]
+    fn monitors_are_cut_out_of_the_desktop_picture_where_they_sit() {
+        // Two monitors side by side on one scale (2 pixels per logical pixel): 3200 × 1080 logical, 6400 × 2160 px.
+        let layout = [("L".to_string(), 0, 0, 1920.0, 1080.0), ("R".to_string(), 1920, 0, 1280.0, 1024.0)];
+        let crops = workspace_crops((6400, 2160), &layout);
+        assert_eq!(crops[0], ("L".to_string(), (0, 0, 3840, 2160)));
+        assert_eq!(crops[1], ("R".to_string(), (3840, 0, 2560, 2048)));
+    }
+
+    #[test]
+    fn a_monitor_at_negative_coordinates_still_starts_at_the_picture_edge() {
+        let layout = [("A".to_string(), -1920, 0, 1920.0, 1080.0), ("B".to_string(), 0, 0, 1920.0, 1080.0)];
+        let crops = workspace_crops((3840, 1080), &layout);
+        assert_eq!(crops[0].1, (0, 0, 1920, 1080));
+        assert_eq!(crops[1].1, (1920, 0, 1920, 1080));
+    }
+
     use super::*;
 
     fn snip() -> Snip {

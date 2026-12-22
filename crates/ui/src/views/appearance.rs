@@ -103,7 +103,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             description,
             row![
                 slider(range, value, move |v| Message::Change(change(v))).width(180),
-                container(text(value.to_string()).size(13).color(l.text2)).width(34).align_right(Length::Fill)
+                container(text(value.to_string()).size(l.fs(13.0)).color(l.text2)).width(34).align_right(Length::Fill)
             ]
             .spacing(10)
             .align_y(Alignment::Center),
@@ -114,11 +114,32 @@ pub fn view(app: &App) -> Element<'_, Message> {
             let color = l.accent;
             move |_: &iced::Theme| container::Style { background: Some(iced::Background::Color(color)), border: iced::border::rounded(9), ..Default::default() }
         }),
-        text_input("#rrggbb", &app.accent_text).on_input(Message::EditAccent).padding([6, 10]).size(13).width(110),
+        text_input("#rrggbb", &app.accent_text).on_input(Message::EditAccent).padding([6, 10]).size(l.fs(13.0)).width(110),
         action(&l, None, "Theme default", Kind::Ghost, Some(Message::Change(Change::Accent(String::new())))),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
+    // Percent sliders in steps of 5, with the value shown beside them.
+    let percent_row = |label: &str, description: &str, value: u32, range: std::ops::RangeInclusive<u32>, change: fn(u32) -> Change| {
+        setting(
+            &l,
+            label,
+            description,
+            row![
+                slider(range, value, move |v| Message::Change(change((v + 2) / 5 * 5))).step(5u32).width(180),
+                container(text(format!("{value}%")).size(l.fs(13.0)).color(l.text2)).width(48).align_x(iced::alignment::Horizontal::Right)
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+    };
+    let size = group(
+        &l,
+        vec![
+            percent_row("Interface zoom", "Makes everything in this window larger or smaller", a.zoom, 80..=160, Change::Zoom),
+            percent_row("Text size", "Makes only the text larger or smaller", a.text_size, 85..=150, Change::TextSize),
+        ],
+    );
     let densities = [(Density::Compact, "Compact"), (Density::Comfortable, "Comfortable"), (Density::Spacious, "Spacious")];
     let personal = group(
         &l,
@@ -134,6 +155,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
     column![
         l.secondary_text("Changes apply at once, everywhere, and are remembered."),
         rows,
+        l.eyebrow("Size"),
+        size,
         l.eyebrow("Personalise"),
         personal,
         container(action(&l, Some("rotate"), "Reset appearance", Kind::Secondary, Some(Message::Change(Change::ResetAppearance)))).align_right(Length::Fill),

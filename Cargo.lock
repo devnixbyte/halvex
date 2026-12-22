@@ -1696,6 +1696,7 @@ dependencies = [
  "anyhow",
  "ashpd",
  "chrono",
+ "futures",
  "gstreamer",
  "halvex-core",
  "iced",

@@ -15,7 +15,10 @@ depends=(
 )
 optdepends=(
   'xdg-desktop-portal-gnome: screen sharing portal that niri supports'
-  'grim: screenshot editor (capture)'
+  'grim: screenshot editor on niri (capture)'
+  'spectacle: screenshot editor on KDE Plasma (capture)'
+  'libkscreen: monitor list on KDE Plasma (kscreen-doctor)'
+  'xdg-desktop-portal-kde: screen sharing portal and global keys on KDE Plasma'
   'wl-clipboard: screenshot editor (copy to the clipboard)'
   'tesseract: copy the text in a screenshot'
   'tesseract-data-eng: English text recognition'

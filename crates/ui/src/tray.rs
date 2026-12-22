@@ -74,10 +74,80 @@ fn icons(state: State) -> Vec<ksni::Icon> {
     cache[at].iter().map(|(width, height, data)| ksni::Icon { width: *width, height: *height, data: data.clone() }).collect()
 }
 
+/// The icons drawn from an SVG made on the spot, kept by name so each is drawn once.
+fn made_icons(key: &str, make: impl FnOnce() -> String) -> Vec<ksni::Icon> {
+    use std::{collections::HashMap, sync::{Mutex, OnceLock}};
+    static CACHE: OnceLock<Mutex<HashMap<String, Vec<(i32, i32, Vec<u8>)>>>> = OnceLock::new();
+    let mut cache = CACHE.get_or_init(Mutex::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let entry = cache.entry(key.to_string()).or_insert_with(|| {
+        let svg = make();
+        SIZES.iter().filter_map(|n| render(svg.as_bytes(), *n)).map(|i| (i.width, i.height, i.data)).collect()
+    });
+    entry.iter().map(|(width, height, data)| ksni::Icon { width: *width, height: *height, data: data.clone() }).collect()
+}
+
+const TILE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128"><defs><linearGradient id="tile" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2f3a40"/><stop offset="1" stop-color="#1c2327"/></linearGradient></defs><rect x="6" y="6" width="116" height="116" rx="30" fill="url(#tile)"/>"##;
+const BRACKETS: &str = "M29 47 V29 H47 M81 29 H99 V47 M99 81 V99 H81 M47 99 H29 V81";
+
+/// The red dot at the low point of its pulse: smaller and darker, so the icon seems to breathe.
+fn dim_svg() -> String {
+    format!(
+        r##"{TILE}<path d="{BRACKETS}" fill="none" stroke="#a45f62" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="64" cy="64" r="13" fill="#a45f62"/></svg>"##
+    )
+}
+
+/// Each digit as lines on a unit square (x across, y down), drawn with round ends.
+fn glyph(digit: u32) -> &'static [&'static [(f32, f32)]] {
+    match digit {
+        0 => &[&[(0.2, 0.0), (0.8, 0.0), (1.0, 0.15), (1.0, 0.85), (0.8, 1.0), (0.2, 1.0), (0.0, 0.85), (0.0, 0.15), (0.2, 0.0)]],
+        1 => &[&[(0.2, 0.2), (0.55, 0.0), (0.55, 1.0)]],
+        2 => &[&[(0.0, 0.2), (0.2, 0.0), (0.8, 0.0), (1.0, 0.2), (1.0, 0.4), (0.0, 1.0), (1.0, 1.0)]],
+        3 => &[&[(0.0, 0.1), (0.2, 0.0), (0.8, 0.0), (1.0, 0.15), (1.0, 0.35), (0.8, 0.5), (0.4, 0.5)], &[(0.8, 0.5), (1.0, 0.65), (1.0, 0.85), (0.8, 1.0), (0.2, 1.0), (0.0, 0.9)]],
+        4 => &[&[(0.75, 1.0), (0.75, 0.0), (0.0, 0.7), (1.0, 0.7)]],
+        5 => &[&[(1.0, 0.0), (0.1, 0.0), (0.0, 0.45), (0.7, 0.4), (1.0, 0.6), (1.0, 0.85), (0.8, 1.0), (0.2, 1.0), (0.0, 0.9)]],
+        6 => &[&[(0.9, 0.05), (0.4, 0.0), (0.0, 0.4), (0.0, 0.85), (0.2, 1.0), (0.8, 1.0), (1.0, 0.85), (1.0, 0.6), (0.8, 0.45), (0.2, 0.45), (0.0, 0.6)]],
+        7 => &[&[(0.0, 0.0), (1.0, 0.0), (0.4, 1.0)]],
+        8 => &[&[(0.5, 0.5), (0.1, 0.35), (0.1, 0.1), (0.3, 0.0), (0.7, 0.0), (0.9, 0.1), (0.9, 0.35), (0.5, 0.5), (0.0, 0.7), (0.0, 0.9), (0.2, 1.0), (0.8, 1.0), (1.0, 0.9), (1.0, 0.7), (0.5, 0.5)]],
+        _ => &[&[(0.1, 0.95), (0.6, 1.0), (1.0, 0.6), (1.0, 0.15), (0.8, 0.0), (0.2, 0.0), (0.0, 0.15), (0.0, 0.4), (0.2, 0.55), (0.8, 0.55), (1.0, 0.4)]],
+    }
+}
+
+/// The countdown as an icon: the number being counted, large, in amber on the usual tile.
+fn countdown_svg(n: u32) -> String {
+    let digits: Vec<u32> = n.to_string().chars().filter_map(|c| c.to_digit(10)).collect();
+    let (w, h, gap) = if digits.len() > 1 { (22.0, 44.0, 10.0) } else { (32.0, 54.0, 0.0) };
+    let total = digits.len() as f32 * w + (digits.len() as f32 - 1.0) * gap;
+    let mut paths = String::new();
+    for (i, d) in digits.iter().enumerate() {
+        let x0 = 64.0 - total / 2.0 + i as f32 * (w + gap);
+        let y0 = 64.0 - h / 2.0;
+        for line in glyph(*d) {
+            let points: Vec<String> = line.iter().map(|(x, y)| format!("{:.1},{:.1}", x0 + x * w, y0 + y * h)).collect();
+            paths.push_str(&format!(r##"<polyline points="{}" fill="none" stroke="#e5c07b" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>"##, points.join(" ")));
+        }
+    }
+    format!(r##"{TILE}<path d="{BRACKETS}" fill="none" stroke="#e5c07b" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/>{paths}</svg>"##)
+}
+
 pub struct Tray {
     pub state: State,
     /// Whole seconds recorded so far, not counting time paused.
     pub seconds: u64,
+    /// While recording, flips to make the red dot pulse.
+    pub pulse: bool,
+    /// The number being counted down before a recording starts.
+    pub countdown: Option<u32>,
+}
+
+impl Tray {
+    /// The picture to show now.
+    fn picture(&self) -> Vec<ksni::Icon> {
+        match (self.state, self.countdown) {
+            (State::Preparing, Some(n)) if (1..=99).contains(&n) => made_icons(&format!("count-{n}"), || countdown_svg(n)),
+            (State::Recording, _) if !self.pulse => made_icons("recording-dim", dim_svg),
+            _ => icons(self.state),
+        }
+    }
 }
 
 /// `1:02:03` from an hour on, otherwise `02:03`.
@@ -89,8 +159,9 @@ pub fn clock(seconds: u64) -> String {
 impl Tray {
     /// The state in words, with the time once a recording exists.
     fn status_line(&self) -> String {
-        match self.state {
-            State::Recording | State::Paused | State::Saving => {
+        match (self.state, self.countdown) {
+            (State::Preparing, Some(n)) => format!("Starting in {n}"),
+            (State::Recording | State::Paused | State::Saving, _) => {
                 format!("{}  {}", self.state.describe(), clock(self.seconds))
             }
             _ => self.state.describe().into(),
@@ -109,11 +180,11 @@ impl ksni::Tray for Tray {
 
     fn icon_name(&self) -> String {
         // Only if no picture could be drawn, fall back to the installed icon.
-        if icons(self.state).is_empty() { halvex_core::niri::APP_ID.into() } else { String::new() }
+        if self.picture().is_empty() { halvex_core::niri::APP_ID.into() } else { String::new() }
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        icons(self.state)
+        self.picture()
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {
@@ -163,7 +234,7 @@ impl ksni::Tray for Tray {
 pub type Handle = ksni::blocking::Handle<Tray>;
 
 pub fn spawn() -> Option<Handle> {
-    Tray { state: State::Idle, seconds: 0 }
+    Tray { state: State::Idle, seconds: 0, pulse: true, countdown: None }
         .spawn()
         .map_err(|e| tracing::warn!("no tray icon: {e}"))
         .ok()
@@ -214,7 +285,7 @@ mod tests {
     #[test]
     fn the_menu_and_tooltip_follow_the_state() {
         use ksni::Tray as _;
-        let t = Tray { state: State::Paused, seconds: 3725 };
+        let t = Tray { state: State::Paused, seconds: 3725, pulse: true, countdown: None };
         assert_eq!(t.tool_tip().description, "Recording paused  1:02:05");
         assert_eq!(clock(7), "00:07");
         assert_eq!(clock(754), "12:34");
@@ -224,8 +295,69 @@ mod tests {
         }).collect();
         assert_eq!(labels[0], "Recording paused  1:02:05");
         assert!(labels.contains(&"Resume".to_string()));
-        assert!(!Tray { state: State::Idle, seconds: 9 }.status_line().contains(':'));
+        assert!(!Tray { state: State::Idle, seconds: 9, pulse: true, countdown: None }.status_line().contains(':'));
         assert!(t.icon_name().is_empty());
         assert!(!t.icon_pixmap().is_empty());
+    }
+
+    fn lit(icon: &ksni::Icon, x: i32, y: i32) -> bool {
+        let i = ((y * icon.width + x) * 4) as usize;
+        icon.data[i] == 255 && icon.data[i + 1] > 180 && icon.data[i + 2] > 140 && icon.data[i + 3] < 130
+    }
+
+    #[test]
+    fn every_countdown_number_has_its_own_amber_picture() {
+        let pictures: Vec<Vec<ksni::Icon>> = (1..=10).map(|n| Tray { state: State::Preparing, seconds: 0, pulse: true, countdown: Some(n) }.picture()).collect();
+        for set in &pictures {
+            assert_eq!(set.len(), SIZES.len());
+        }
+        for (i, a) in pictures.iter().enumerate() {
+            for (j, b) in pictures.iter().enumerate().skip(i + 1) {
+                assert_ne!(a[4].data, b[4].data, "{} and {} look the same", i + 1, j + 1);
+            }
+        }
+        // Amber somewhere in the middle of the big picture, for a single digit and for 10.
+        for set in [&pictures[2], &pictures[9]] {
+            let big = &set[4];
+            let amber = (16..48).flat_map(|y| (16..48).map(move |x| (x, y))).filter(|(x, y)| lit(big, *x, *y)).count();
+            assert!(amber > 40, "only {amber} amber pixels");
+        }
+        assert_eq!(Tray { state: State::Preparing, seconds: 0, pulse: true, countdown: Some(3) }.status_line(), "Starting in 3");
+    }
+
+    #[test]
+    fn the_recording_dot_pulses_between_two_pictures() {
+        let bright = Tray { state: State::Recording, seconds: 0, pulse: true, countdown: None }.picture();
+        let dim = Tray { state: State::Recording, seconds: 0, pulse: false, countdown: None }.picture();
+        assert_ne!(bright[4].data, dim[4].data);
+        // The dim one has the smaller dot: fewer red-ish pixels at the centre.
+        let red = |icon: &ksni::Icon| (24..40).flat_map(|y| (24..40).map(move |x| (x, y))).filter(|(x, y)| {
+            let i = ((y * icon.width + x) * 4) as usize;
+            icon.data[i + 1] > 150
+        }).count();
+        assert!(red(&bright[4]) > red(&dim[4]));
+        // Paused and idle do not pulse.
+        let paused_a = Tray { state: State::Paused, seconds: 0, pulse: true, countdown: None }.picture();
+        let paused_b = Tray { state: State::Paused, seconds: 0, pulse: false, countdown: None }.picture();
+        assert_eq!(paused_a[4].data, paused_b[4].data);
+    }
+
+    /// A developer tool, not a check: writes every tray picture to the folder named by `HALVEX_TRAY_DUMP`.
+    #[test]
+    #[ignore]
+    fn dump_the_pictures() {
+        let dir = std::path::PathBuf::from(std::env::var("HALVEX_TRAY_DUMP").expect("set HALVEX_TRAY_DUMP to a folder"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let save = |name: String, tray: Tray| {
+            let icon = tray.picture().into_iter().find(|i| i.width == 64).unwrap();
+            // ARGB to RGBA for the image crate.
+            let rgba: Vec<u8> = icon.data.chunks_exact(4).flat_map(|p| [p[1], p[2], p[3], p[0]]).collect();
+            ::image::RgbaImage::from_raw(64, 64, rgba).unwrap().save(dir.join(format!("{name}.png"))).unwrap();
+        };
+        for n in 1..=10 {
+            save(format!("count-{n:02}"), Tray { state: State::Preparing, seconds: 0, pulse: true, countdown: Some(n) });
+        }
+        save("rec-bright".into(), Tray { state: State::Recording, seconds: 0, pulse: true, countdown: None });
+        save("rec-dim".into(), Tray { state: State::Recording, seconds: 0, pulse: false, countdown: None });
     }
 }

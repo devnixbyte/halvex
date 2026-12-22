@@ -2,7 +2,7 @@
 
 use super::{
     format_duration, record_bar,
-    widgets::{action, choose, group, pill, section, segmented, setting, switch, tile, Choice, Kind},
+    widgets::{action, choose, group, pill, section, segmented, setting, switch, tile, tile_sized, Choice, Kind},
 };
 use crate::{
     app::{App, Change, Message, Page},
@@ -26,16 +26,6 @@ const HEIGHTS: [(u32, &str); 6] = [
     (480, "480p"),
 ];
 
-fn greeting() -> &'static str {
-    use chrono::Timelike;
-    match chrono::Local::now().hour() {
-        5..=11 => "Good morning",
-        12..=16 => "Good afternoon",
-        17..=21 => "Good evening",
-        _ => "Hello",
-    }
-}
-
 fn summary(app: &App) -> String {
     let s = &app.settings;
     let source = match s.source {
@@ -53,13 +43,27 @@ fn summary(app: &App) -> String {
     format!("{source} · {audio} · {} fps · {}", s.fps, s.container.extension().to_uppercase())
 }
 
-pub fn view(app: &App, compact: bool) -> Element<'_, Message> {
+/// The page is laid out in two columns from this width (of the page itself, without the sidebar).
+const TWO_COLUMNS_FROM: f32 = 1000.0;
+
+/// The three audio tiles in a row share one height: room for a title and two lines.
+const AUDIO_TILE_H: Option<f32> = Some(66.0);
+
+/// Keeps `content` no wider than `max` and in the middle of the space it is given. (A container that is both
+/// width-limited and centred stays at the left, because the limit shrinks the container itself.)
+pub fn centred<'a>(content: impl Into<Element<'a, Message>>, max: f32) -> Element<'a, Message> {
+    container(container(content).max_width(max)).width(Length::Fill).center_x(Length::Fill).into()
+}
+
+/// `width` is the width of the page area, so the layout can use a wide window.
+pub fn view(app: &App, compact: bool, width: f32) -> Element<'_, Message> {
     let l = app.look;
     let s = &app.settings;
     let _ = compact;
+    let wide = width >= TWO_COLUMNS_FROM;
 
     let header = row![
-        column![l.title(greeting()), l.secondary_text(summary(app))].spacing(4).width(Length::Fill),
+        container(l.heading(summary(app))).width(Length::Fill),
         action(&l, Some("camera"), "Screenshot", Kind::Secondary, Some(Message::Command(crate::cli::Command::Screenshot))),
     ]
     .align_y(Alignment::Center);
@@ -101,16 +105,21 @@ pub fn view(app: &App, compact: bool) -> Element<'_, Message> {
     let mic_note = if s.mic_device.starts_with("bluez")
         || (s.mic_device.is_empty() && app.devices.microphones.iter().any(|d| d.is_default && d.name.starts_with("bluez")))
     {
-        "Bluetooth: switches to call mode"
+        "Bluetooth: call mode"
     } else {
         "Your voice"
     };
-    let toggles = row![
-        tile(&l, if s.record_mic { "mic" } else { "mic-off" }, "Microphone", mic_note, s.record_mic, Message::Change(Change::Mic(!s.record_mic))),
-        tile(&l, if s.record_system { "speaker" } else { "speaker-off" }, "System audio", "Everything you hear", s.record_system, Message::Change(Change::System(!s.record_system))),
-        tile(&l, "webcam", "Camera", "Picture in a corner", s.camera, Message::Change(Change::Camera(!s.camera))),
-    ]
-    .spacing(10);
+    // Three tiles side by side when the page is one column; stacked, full width, in the narrower left column.
+    let audio_tile = |icon: &str, title: &str, detail: &str, on: bool, change: Change, height: Option<f32>| {
+        tile_sized(&l, icon, title, detail, on, Message::Change(change), height)
+    };
+    let h = if wide { None } else { AUDIO_TILE_H };
+    let tiles = [
+        audio_tile(if s.record_mic { "mic" } else { "mic-off" }, "Microphone", mic_note, s.record_mic, Change::Mic(!s.record_mic), h),
+        audio_tile(if s.record_system { "speaker" } else { "speaker-off" }, "System audio", "Everything you hear", s.record_system, Change::System(!s.record_system), h),
+        audio_tile("webcam", "Camera", "Picture in a corner", s.camera, Change::Camera(!s.camera), h),
+    ];
+    let toggles: Element<'_, Message> = if wide { column(tiles).spacing(10).into() } else { row(tiles).spacing(10).into() };
     let mut audio_block = Column::new().spacing(12).push(toggles);
     let mut devices = Vec::new();
     if s.record_mic {
@@ -142,7 +151,7 @@ pub fn view(app: &App, compact: bool) -> Element<'_, Message> {
     ];
     let more_label = if app.more { "Fewer options" } else { "More options" };
     let more = button(
-        row![text(more_label).size(13).color(l.text2), l.icon("chevron-down", 14.0, l.text2)].spacing(6).align_y(Alignment::Center),
+        row![text(more_label).size(l.fs(13.0)).color(l.text2), l.icon("chevron-down", 14.0, l.text2)].spacing(6).align_y(Alignment::Center),
     )
     .padding([6, 10])
     .style(l.ghost())
@@ -172,7 +181,7 @@ pub fn view(app: &App, compact: bool) -> Element<'_, Message> {
     let latest: Vec<_> = {
         let mut items = app.library.items.iter().collect::<Vec<_>>();
         items.sort_by_key(|i| std::cmp::Reverse(i.entry.modified));
-        items.into_iter().take(3).collect()
+        items.into_iter().take(if wide { 5 } else { 3 }).collect()
     };
     for item in &latest {
         let path = item.entry.path.clone();
@@ -194,20 +203,33 @@ pub fn view(app: &App, compact: bool) -> Element<'_, Message> {
         );
     }
 
-    let mut page = Column::new()
-        .spacing(26)
-        .push(header)
-        .push(section(&l, "Source", source_block))
-        .push(section(&l, "Audio and camera", audio_block))
-        .push(section(&l, "Quality", column![group(&l, quality_rows), container(more).align_right(Length::Fill)].spacing(6)));
-    if !latest.is_empty() {
-        page = page.push(section(
+    let source_section = section(&l, "Source", source_block);
+    let audio_section = section(&l, "Audio and camera", audio_block);
+    let quality_section = section(&l, "Quality", column![group(&l, quality_rows), container(more).align_right(Length::Fill)].spacing(6));
+    let recent_section = (!latest.is_empty()).then(|| {
+        section(
             &l,
             "Recent",
             column![recent, container(action(&l, None, "See all recordings", Kind::Ghost, Some(Message::Navigate(Page::Library)))).align_right(Length::Fill)].spacing(6),
-        ));
-    }
+        )
+    });
     let _ = pill;
-    let body = scrollable(container(page.padding([28, 32])).max_width(820).center_x(Length::Fill)).height(Length::Fill);
+    let page: Element<'_, Message> = if wide {
+        // Wide window: what to record on the left, how and what came before on the right.
+        let left = column![source_section, audio_section].spacing(26).width(Length::FillPortion(1));
+        let mut right = Column::new().spacing(26).push(quality_section).width(Length::FillPortion(1));
+        if let Some(recent) = recent_section {
+            right = right.push(recent);
+        }
+        // The heading runs across both columns, so they start level with each other.
+        centred(column![header, row![left, right].spacing(36)].spacing(26).padding([28, 32]), 1280.0)
+    } else {
+        let mut page = Column::new().spacing(26).push(header).push(source_section).push(audio_section).push(quality_section);
+        if let Some(recent) = recent_section {
+            page = page.push(recent);
+        }
+        centred(page.padding([28, 32]), 820.0)
+    };
+    let body = scrollable(page).height(Length::Fill);
     column![body, container(record_bar(app)).padding([6, 0])].into()
 }

@@ -3,6 +3,7 @@ name = "halvex-ui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [[bin]]
 name = "halvex"
@@ -15,8 +16,9 @@ tracing = "0.1"
 iced = { version = "0.14", features = ["tokio", "svg", "image", "canvas", "advanced"] }
 iced_layershell = "0.19"
 iced_runtime = "0.14"
-ashpd = { version = "0.14", default-features = false, features = ["tokio", "file_chooser"] }
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "file_chooser", "global_shortcuts"] }
 tokio = { version = "1", features = ["sync", "time", "rt"] }
+futures = "0.3"
 ksni = { version = "0.3", features = ["blocking"] }
 notify-rust = "4"
 chrono = "0.4"

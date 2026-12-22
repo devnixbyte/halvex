@@ -2,15 +2,16 @@
 
 use super::{
     format_date, format_duration, format_size,
-    widgets::{action, choose, pill, segmented, Choice, Kind},
+    widgets::{action, choose, group, pill, section, segmented, setting, switch, Choice, Kind},
 };
 use crate::{
     app::{App, Message, Page},
     cli::Command,
-    library::{Item, Msg, Shot, Sort, Tab},
+    library::{Filter, Item, Make, Msg, Shot, Sort, Tab},
 };
+use halvex_core::{config::Container, media::Squeeze};
 use iced::{
-    widget::{button, column, container, image, responsive, row, scrollable, space, stack, text, text_input, Column, Row},
+    widget::{button, column, container, image, progress_bar, responsive, row, scrollable, slider, space, stack, text, text_input, Column, Row},
     Alignment, ContentFit, Element, Length,
 };
 use std::path::PathBuf;
@@ -34,9 +35,20 @@ fn thumbnail<'a>(app: &App, item: &Item, width: f32, height: f32) -> Element<'a,
             .into(),
         None => container(l.icon("record", 22.0, l.muted)).center(Length::Fill).width(width).height(height).style(l.thumb()).into(),
     };
+    // A small star in the corner of a favourite.
+    let inner: Element<'a, Message> = if app.library.index.is_favorite(&item.entry.path) {
+        let star = container(l.icon("star-fill", 14.0, l.warning)).padding(5).style(|_: &iced::Theme| container::Style {
+            background: Some(iced::Background::Color(iced::Color { a: 0.68, ..iced::Color::BLACK })),
+            border: iced::border::rounded(6),
+            ..Default::default()
+        });
+        stack![inner, container(star).padding(8)].width(width).height(height).into()
+    } else {
+        inner
+    };
     match item.info.as_ref().filter(|i| i.seconds > 0.0) {
         Some(info) => {
-            let badge = container(text(format_duration(info.seconds)).size(11).color(iced::Color::WHITE))
+            let badge = container(text(format_duration(info.seconds)).size(l.fs(11.0)).color(iced::Color::WHITE))
                 .padding([2, 7])
                 .style(|_: &iced::Theme| container::Style {
                     background: Some(iced::Background::Color(iced::Color { a: 0.68, ..iced::Color::BLACK })),
@@ -146,7 +158,7 @@ fn screenshots(app: &App) -> Element<'_, Message> {
             .height(Length::Shrink),
         );
     }
-    scrollable(container(page.padding([28, 32])).max_width(1180).center_x(Length::Fill)).height(Length::Fill).into()
+    scrollable(super::dashboard::centred(page.padding([28, 32]), 1500.0)).height(Length::Fill).into()
 }
 
 pub fn view(app: &App, compact: bool) -> Element<'_, Message> {
@@ -179,13 +191,16 @@ pub fn view(app: &App, compact: bool) -> Element<'_, Message> {
     ]
     .align_y(Alignment::Center);
     let controls = row![
-        text_input("Search recordings", &st.query).on_input(|t| lib(Msg::Search(t))).padding([8, 12]).size(13).width(Length::Fill),
+        text_input("Search recordings", &st.query).on_input(|t| lib(Msg::Search(t))).padding([8, 12]).size(l.fs(13.0)).width(Length::Fill),
         choose(&l, sorts, &st.sort, |s| lib(Msg::SortBy(s))),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
 
     let mut page = Column::new().spacing(18).push(top).push(tabs(app)).push(controls);
+    if let Some(chips) = filter_chips(app) {
+        page = page.push(chips);
+    }
     if !st.unfinished.is_empty() {
         page = page.push(
             container(
@@ -279,7 +294,7 @@ pub fn view(app: &App, compact: bool) -> Element<'_, Message> {
         page = page.push(list);
     }
     let _ = (compact, pill, space::<>, Page::Record);
-    scrollable(container(page.padding([28, 32])).max_width(1180).center_x(Length::Fill)).height(Length::Fill).into()
+    scrollable(super::dashboard::centred(page.padding([28, 32]), 1500.0)).height(Length::Fill).into()
 }
 
 fn detail<'a>(app: &'a App, item: &'a Item) -> Element<'a, Message> {
@@ -358,7 +373,183 @@ fn detail<'a>(app: &'a App, item: &'a Item) -> Element<'a, Message> {
         chips,
         preview,
         actions,
+        organise(app, &path),
+        editing(app, item, &path),
     ]
     .spacing(18);
-    scrollable(container(page.padding([24, 32])).max_width(980).center_x(Length::Fill)).height(Length::Fill).into()
+    scrollable(super::dashboard::centred(page.padding([24, 32]), 1100.0)).height(Length::Fill).into()
+}
+
+/// "All", "Favourites" and one chip per tag, shown once there is something to filter by.
+fn filter_chips(app: &App) -> Option<Element<'_, Message>> {
+    let l = app.look;
+    let st = &app.library;
+    let tags = st.index.tags();
+    let any_favorite = st.items.iter().any(|i| st.index.is_favorite(&i.entry.path));
+    if tags.is_empty() && !any_favorite {
+        return None;
+    }
+    let chip = |label: String, icon: Option<&str>, filter: Filter| {
+        let active = st.filter == filter;
+        let color = if active { l.text } else { l.text2 };
+        let mut content = Row::new().spacing(6).align_y(Alignment::Center);
+        if let Some(icon) = icon {
+            content = content.push(l.icon(icon, 13.0, if active { l.accent } else { color }));
+        }
+        content = content.push(text(label).size(l.fs(12.0)).color(color));
+        button(content).padding([5, 12]).style(l.segment(active)).on_press(lib(Msg::SetFilter(filter)))
+    };
+    let mut row = Row::new().spacing(6).align_y(Alignment::Center).push(chip("All".into(), None, Filter::All));
+    if any_favorite {
+        row = row.push(chip("Favourites".into(), Some("star-fill"), Filter::Favorites));
+    }
+    for (tag, count) in tags {
+        row = row.push(chip(format!("{tag} · {count}"), Some("tag"), Filter::Tag(tag)));
+    }
+    Some(scrollable(row).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(0).scroller_width(0))).into())
+}
+
+/// Minutes, seconds and tenths: `1:05.3`.
+fn clock(seconds: f64) -> String {
+    let tenths = (seconds.max(0.0) * 10.0).round() as u64;
+    format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
+}
+
+/// Favourite and tags for one recording.
+fn organise<'a>(app: &'a App, path: &PathBuf) -> Element<'a, Message> {
+    let l = app.look;
+    let st = &app.library;
+    let favorite = st.index.is_favorite(path);
+    let star = button(
+        row![l.icon(if favorite { "star-fill" } else { "star" }, 15.0, if favorite { l.warning } else { l.text2 }), text(if favorite { "Favourite" } else { "Add to favourites" }).size(l.fs(13.0))]
+            .spacing(8)
+            .align_y(Alignment::Center),
+    )
+    .padding([8, 14])
+    .style(l.secondary())
+    .on_press(lib(Msg::Favorite(path.clone())));
+    let mut tags = Row::new().spacing(6).align_y(Alignment::Center);
+    for tag in st.index.meta(path).tags {
+        tags = tags.push(
+            button(row![l.icon("tag", 12.0, l.text2), text(tag.clone()).size(l.fs(12.0)), l.icon("close", 11.0, l.muted)].spacing(6).align_y(Alignment::Center))
+                .padding([4, 10])
+                .style(l.segment(false))
+                .on_press(lib(Msg::RemoveTag(path.clone(), tag))),
+        );
+    }
+    let add = row![
+        text_input("Add a tag, then Enter", &st.tag_input)
+            .on_input(|t| lib(Msg::TagInput(t)))
+            .on_submit(lib(Msg::AddTags(path.clone())))
+            .padding([7, 12])
+            .size(l.fs(13.0))
+            .width(220),
+        action(&l, None, "Add", Kind::Secondary, (!st.tag_input.trim().is_empty()).then(|| lib(Msg::AddTags(path.clone())))),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    column![row![star, tags].spacing(12).align_y(Alignment::Center), add].spacing(10).into()
+}
+
+fn frame_box<'a>(app: &App, picture: Option<&iced::widget::image::Handle>, at: f64, caption: &str) -> Element<'a, Message> {
+    let l = app.look;
+    let pic: Element<'a, Message> = match picture {
+        Some(handle) => image(handle.clone()).width(176).height(99).content_fit(ContentFit::Cover).border_radius(l.radius - 4.0).into(),
+        None => container(l.icon("record", 18.0, l.muted)).center(Length::Fill).width(176).height(99).style(l.thumb()).into(),
+    };
+    column![pic, row![l.caption(caption.to_string()), space().width(Length::Fill), l.caption(clock(at))]].spacing(4).width(176).into()
+}
+
+/// Cut, GIF, smaller copy, conversion and sharing for the recording that is open.
+fn editing<'a>(app: &'a App, item: &Item, path: &PathBuf) -> Element<'a, Message> {
+    let l = app.look;
+    let st = &app.library;
+    let e = &st.edit;
+    let total = item.info.as_ref().map_or(0.0, |i| i.seconds);
+    if total <= 0.0 {
+        return section(&l, "Edit and export", group(&l, vec![setting(&l, "Reading the recording…", "", column![])]));
+    }
+    let busy = st.running.is_some();
+    let go = |press: Message| (!busy).then_some(press);
+    let range = |label: &'static str, value: f64, on: fn(f64) -> Msg| {
+        row![
+            container(l.secondary_text(label)).width(52),
+            slider(0.0..=total, value, move |v| lib(on(v))).step(0.1).on_release(lib(Msg::EditRelease)).width(Length::Fill),
+            container(text(clock(value)).size(l.fs(13.0)).color(l.text2).font(crate::style::mono())).width(72).align_x(iced::alignment::Horizontal::Right),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center)
+    };
+    let kept = (e.end - e.start).max(0.0);
+    let cut = column![
+        row![frame_box(app, st.frames.start.as_ref(), e.start, "Starts here"), frame_box(app, st.frames.end.as_ref(), e.end, "Ends here")].spacing(14),
+        range("Start", e.start, Msg::EditStart),
+        range("End", e.end, Msg::EditEnd),
+        row![
+            l.secondary_text(format!("Keeps {} of {}", clock(kept), clock(total))),
+            space().width(Length::Fill),
+            l.secondary_text("Exact frame (a fast cut can start a little early)"),
+            switch(&l, e.exact, |v| lib(Msg::EditExact(v))),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+        row![
+            action(&l, Some("scissors"), "Save the cut", Kind::Primary, go(lib(Msg::Make(path.clone(), Make::Cut)))),
+            action(&l, Some("image"), "Make a GIF of it", Kind::Secondary, go(lib(Msg::Make(path.clone(), Make::Gif)))),
+        ]
+        .spacing(8),
+    ]
+    .spacing(12);
+    let fps = [(10u32, "10"), (15, "15"), (20, "20")];
+    let widths = [(480u32, "480"), (640, "640"), (800, "800")];
+    let gif = group(
+        &l,
+        vec![
+            setting(&l, "GIF frames per second", "More is smoother and bigger", segmented(&l, &fps, &e.gif_fps, |v| lib(Msg::GifFps(v)))),
+            setting(&l, "GIF width in pixels", "", segmented(&l, &widths, &e.gif_width, |v| lib(Msg::GifWidth(v)))),
+        ],
+    );
+    let squeezes: Vec<(Squeeze, &str)> = Squeeze::ALL.iter().map(|s| (*s, s.label())).collect();
+    let containers = [(Container::Mp4, "MP4"), (Container::Mkv, "MKV"), (Container::Webm, "WebM")];
+    let heights: Vec<Choice<u32>> = [(0u32, "Same as the original"), (1080, "1080p"), (720, "720p"), (480, "480p")].iter().map(|(v, n)| Choice::new(*v, *n)).collect();
+    let copy = group(
+        &l,
+        vec![
+            setting(&l, "Format", "", segmented(&l, &containers, &e.container, |v| lib(Msg::SetContainer(v)))),
+            setting(&l, "Quality", "Smaller files look softer", segmented(&l, &squeezes, &e.squeeze, |v| lib(Msg::SetSqueeze(v)))),
+            setting(&l, "Largest height", "A picture is never made larger", choose(&l, heights, &e.height, |v| lib(Msg::SetHeight(v)))),
+            row![
+                action(&l, Some("download"), "Make a smaller copy", Kind::Primary, go(lib(Msg::Make(path.clone(), Make::Compress)))),
+                action(&l, None, "Only change the format", Kind::Secondary, go(lib(Msg::Make(path.clone(), Make::Convert)))),
+            ]
+            .spacing(8)
+            .into(),
+        ],
+    );
+    let share = row![
+        action(&l, Some("copy"), "Copy the file", Kind::Secondary, Some(lib(Msg::CopyFile(path.clone())))),
+        action(&l, None, "Copy its location", Kind::Ghost, Some(lib(Msg::CopyPath(path.clone())))),
+    ]
+    .spacing(8);
+    let mut panel = Column::new().spacing(18);
+    if let Some(run) = &st.running {
+        panel = panel.push(
+            container(
+                column![
+                    row![l.body(format!("{}… {}%", run.label, (run.progress * 100.0).round() as u32)), space().width(Length::Fill), action(&l, None, "Cancel", Kind::Secondary, Some(lib(Msg::CancelJob)))]
+                        .align_y(Alignment::Center),
+                    progress_bar(0.0..=1.0, run.progress).girth(6),
+                ]
+                .spacing(10),
+            )
+            .padding(14)
+            .style(l.card()),
+        );
+    }
+    panel = panel
+        .push(section(&l, "Cut a piece", container(cut).padding(14).style(l.card())))
+        .push(section(&l, "GIF options", gif))
+        .push(section(&l, "Smaller copy or other format", copy))
+        .push(section(&l, "Share", share));
+    panel.into()
 }

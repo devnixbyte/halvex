@@ -14,6 +14,7 @@ use iced::{
 };
 use halvex_core::{
     config::{Container, Corner, PanelMode, Quality, Source, SHORTCUT_ACTIONS},
+    desktop::{self, Desktop},
     encoder, niri, storage,
 };
 
@@ -38,7 +39,7 @@ pub fn view(app: &App, compact: bool) -> Element<'_, Message> {
     let tabs = scrollable(
         row(SettingsPage::ALL.iter().map(|p| {
             let active = *p == app.settings_page;
-            button(text(p.label()).size(13).center())
+            button(text(p.label()).size(l.fs(13.0)).center())
                 .padding([7, 14])
                 .style(l.segment(active))
                 .on_press(Message::SettingsPage(*p))
@@ -56,17 +57,27 @@ pub fn view(app: &App, compact: bool) -> Element<'_, Message> {
         SettingsPage::Shortcuts => shortcuts(app),
         SettingsPage::Storage => storage_page(app),
         SettingsPage::Appearance => appearance::view(app),
-        SettingsPage::Niri => niri_page(app),
+        SettingsPage::Niri => match desktop::current() {
+            Desktop::Kde => kde_page(app),
+            _ => niri_page(app),
+        },
         SettingsPage::About => about(app),
     };
     let page = column![l.title("Settings"), container(tabs).padding(3).style(l.card()), body].spacing(20).padding([28, 32]);
-    scrollable(container(page).max_width(820).center_x(Length::Fill)).height(Length::Fill).into()
+    scrollable(super::dashboard::centred(page, 900.0)).height(Length::Fill).into()
 }
 
 fn general(app: &App) -> Element<'_, Message> {
     let (l, s) = (app.look, &app.settings);
     let countdowns = vec![Choice::new(0, "Off"), Choice::new(3, "3 seconds"), Choice::new(5, "5 seconds"), Choice::new(10, "10 seconds")];
-    section(
+    let backup = group(
+        &l,
+        vec![
+            setting(&l, "Save the settings to a file", "To keep a copy or move them to another computer", action(&l, Some("download"), "Export…", Kind::Secondary, Some(Message::ExportSettings))),
+            setting(&l, "Load settings from a file", "Replaces the current settings; screen-share permissions stay as they are", action(&l, Some("folder"), "Import…", Kind::Secondary, Some(Message::ImportSettings))),
+        ],
+    );
+    column![section(
         &l,
         "Behaviour",
         group(
@@ -79,7 +90,9 @@ fn general(app: &App) -> Element<'_, Message> {
                 setting(&l, "Countdown", "Time to get ready before recording starts", choose(&l, countdowns, &s.countdown, |v| Message::Change(Change::Countdown(v)))),
             ],
         ),
-    )
+    ), section(&l, "Backup", backup)]
+    .spacing(24)
+    .into()
 }
 
 fn recording(app: &App) -> Element<'_, Message> {
@@ -114,7 +127,8 @@ fn recording(app: &App) -> Element<'_, Message> {
                 &l,
                 vec![
                     setting(&l, "While recording show", "Shown only where the video cannot contain it", choose(&l, modes, &s.panel, |v| Message::Change(Change::Panel(v)))),
-                    setting(&l, "Position", "", choose(&l, corners(), &s.panel_corner, |v| Message::Change(Change::PanelCorner(v)))),
+                    setting(&l, "Position", "On a second monitor, they go there while you record the other one", choose(&l, corners(), &s.panel_corner, |v| Message::Change(Change::PanelCorner(v)))),
+                    setting(&l, "Show them in the video if there is no other place", "Otherwise nothing is shown when the controls would be recorded", switch(&l, s.panel_in_video, |v| Message::Change(Change::PanelInVideo(v)))),
                 ]
             )
         ),
@@ -126,6 +140,28 @@ fn recording(app: &App) -> Element<'_, Message> {
     ]
     .spacing(24)
     .into()
+}
+
+/// The "Test" row, and below it the live picture while the test runs. Nothing is recorded or saved.
+fn audio_test_rows(app: &App, system: bool) -> Vec<Element<'_, Message>> {
+    let l = app.look;
+    let what = if system { "system audio" } else { "microphone" };
+    let running = app.audio_test.as_ref().filter(|t| t.system == system);
+    let (label, kind) = if running.is_some() { ("Stop test", Kind::Secondary) } else { ("Start test", Kind::Primary) };
+    let idle = app.phase == crate::app::Phase::Idle;
+    let reading = running.map(|t| t.meter.reading());
+    let (message, alert) = match &reading {
+        Some(r) => super::meter::verdict(r, if system { "system audio" } else { "microphone" }),
+        None if !idle => ("Not while recording.".to_string(), false),
+        None => ("Listen to the input and watch it move. Nothing is recorded.".to_string(), false),
+    };
+    let color = if alert { l.warning } else { l.muted };
+    let button = action(&l, None, label, kind, idle.then_some(Message::AudioTest(system)));
+    let mut rows = vec![setting(&l, &format!("Test the {what}"), "", button)];
+    let hold = running.map_or(halvex_core::audio::meter::FLOOR_DB, |t| t.hold_db);
+    let picture = super::meter::view(&l, reading.and_then(Result::ok), hold);
+    rows.push(column![picture, text(message).size(l.fs(12.0)).color(color)].spacing(8).into());
+    rows
 }
 
 fn video(app: &App) -> Element<'_, Message> {
@@ -181,33 +217,23 @@ fn audio(app: &App) -> Element<'_, Message> {
     outs.extend(app.devices.outputs.iter().map(|d| Choice::new(d.name.clone(), d.description.clone())));
     let offset = row![
         slider(-500..=500, s.audio_offset_ms, |v| Message::Change(Change::AudioOffset(v))).step(5).width(200),
-        container(text(format!("{} ms", s.audio_offset_ms)).size(13).color(l.text2)).width(64).align_right(Length::Fill),
+        container(text(format!("{} ms", s.audio_offset_ms)).size(l.fs(13.0)).color(l.text2)).width(64).align_right(Length::Fill),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
+    let mut mic_rows = vec![
+        setting(&l, "Record microphone", "", switch(&l, s.record_mic, |v| Message::Change(Change::Mic(v)))),
+        setting(&l, "Device", "", choose(&l, mics, &s.mic_device, |v| Message::Change(Change::MicDevice(v)))),
+    ];
+    mic_rows.extend(audio_test_rows(app, false));
+    let mut system_rows = vec![
+        setting(&l, "Record system audio", "Captures what the chosen output plays", switch(&l, s.record_system, |v| Message::Change(Change::System(v)))),
+        setting(&l, "Output", "", choose(&l, outs, &s.system_device, |v| Message::Change(Change::SystemDevice(v)))),
+    ];
+    system_rows.extend(audio_test_rows(app, true));
     column![
-        section(
-            &l,
-            "Microphone",
-            group(
-                &l,
-                vec![
-                    setting(&l, "Record microphone", "", switch(&l, s.record_mic, |v| Message::Change(Change::Mic(v)))),
-                    setting(&l, "Device", "", choose(&l, mics, &s.mic_device, |v| Message::Change(Change::MicDevice(v)))),
-                ]
-            )
-        ),
-        section(
-            &l,
-            "System audio",
-            group(
-                &l,
-                vec![
-                    setting(&l, "Record system audio", "Captures what the chosen output plays", switch(&l, s.record_system, |v| Message::Change(Change::System(v)))),
-                    setting(&l, "Output", "", choose(&l, outs, &s.system_device, |v| Message::Change(Change::SystemDevice(v)))),
-                ]
-            )
-        ),
+        section(&l, "Microphone", group(&l, mic_rows)),
+        section(&l, "System audio", group(&l, system_rows)),
         section(&l, "Synchronisation", group(&l, vec![setting(&l, "Audio offset", "Positive moves sound earlier. Use if lips and sound drift apart.", offset)])),
         section(
             &l,
@@ -236,19 +262,31 @@ fn shortcuts(app: &App) -> Element<'_, Message> {
                 &l,
                 label,
                 "",
-                text_input("Mod+Alt+R", &value).on_input(move |t| Message::Change(Change::Shortcut(id.clone(), t))).padding([6, 10]).size(13).width(180),
+                text_input("Mod+Alt+R", &value).on_input(move |t| Message::Change(Change::Shortcut(id.clone(), t))).padding([6, 10]).size(l.fs(13.0)).width(180),
             )
         })
         .collect();
+    let kde = desktop::current() == Desktop::Kde;
+    let (heading, how) = if kde {
+        (
+            "Keys Halvex asks KDE for (change them in System Settings → Shortcuts)",
+            "Wayland apps cannot grab keys on their own. Halvex registers these actions with KDE at start-up; once KDE has them, its settings are the ones that count.",
+        )
+    } else {
+        (
+            "Keys (niri syntax, for example Mod+Alt+R)",
+            "Wayland apps cannot grab keys globally. Install the keybinds on the Niri page; each runs a `halvex` command.",
+        )
+    };
     column![
-        section(&l, "Keys (niri syntax, for example Mod+Alt+R)", group(&l, rows)),
+        section(&l, heading, group(&l, rows)),
         section(
             &l,
             "How shortcuts work",
             group(
                 &l,
                 vec![
-                    setting(&l, "Global keys come from niri", "Wayland apps cannot grab keys globally. Install the keybinds on the Niri page; each runs a `halvex` command.", column![]),
+                    setting(&l, if kde { "Global keys come from KDE" } else { "Global keys come from niri" }, how, column![]),
                     setting(&l, "While selecting a region", "Enter confirms, Escape cancels.", column![]),
                 ]
             )
@@ -261,17 +299,72 @@ fn shortcuts(app: &App) -> Element<'_, Message> {
 fn storage_page(app: &App) -> Element<'_, Message> {
     let (l, s) = (app.look, &app.settings);
     let free = storage::free_bytes(&s.output_dir).map_or_else(|| "unknown".to_string(), super::format_size);
-    section(
+    let r = &s.retention;
+    let days: Vec<Choice<u32>> = [(0u32, "Never"), (30, "30 days"), (60, "60 days"), (90, "90 days"), (180, "6 months"), (365, "1 year")]
+        .iter()
+        .map(|(v, n)| Choice::new(*v, *n))
+        .collect();
+    let sizes: Vec<Choice<u32>> = [(0u32, "No limit"), (10, "10 GB"), (25, "25 GB"), (50, "50 GB"), (100, "100 GB"), (250, "250 GB"), (500, "500 GB")]
+        .iter()
+        .map(|(v, n)| Choice::new(*v, *n))
+        .collect();
+    let tidy = group(
         &l,
-        "Where recordings go",
-        group(
+        vec![
+            setting(&l, "Remove old recordings by themselves", "Moves them to the trash when Halvex starts, never deletes them for good", switch(&l, r.auto, |v| Message::Change(Change::RetentionAuto(v)))),
+            setting(&l, "Older than", "Recordings from the last day are never touched", choose(&l, days, &r.max_age_days, |v| Message::Change(Change::RetentionDays(v)))),
+            setting(&l, "Keep the library under", "Removes the oldest first until it fits", choose(&l, sizes, &r.max_total_gb, |v| Message::Change(Change::RetentionGb(v)))),
+            setting(&l, "Always keep favourites", "", switch(&l, r.keep_favorites, |v| Message::Change(Change::RetentionFavs(v)))),
+            setting(&l, "See what these rules would remove", "Nothing is moved until you confirm", action(&l, None, "Review…", Kind::Secondary, Some(Message::CleanupReview))),
+        ],
+    );
+    let mut page = column![
+        section(
             &l,
-            vec![
-                setting(&l, "Folder", &s.output_dir.display().to_string(), action(&l, Some("folder"), "Change", Kind::Secondary, Some(Message::PickFolder))),
-                info(app, "Free space", free),
-            ],
+            "Where recordings go",
+            group(
+                &l,
+                vec![
+                    setting(&l, "Folder", &s.output_dir.display().to_string(), action(&l, Some("folder"), "Change", Kind::Secondary, Some(Message::PickFolder))),
+                    info(app, "Free space", free),
+                ],
+            ),
         ),
-    )
+        section(&l, "Keep the library tidy", tidy),
+    ]
+    .spacing(24);
+    if let Some(plan) = &app.cleanup {
+        let total: u64 = plan.iter().map(|c| c.size).sum();
+        let mut list = Column::new().spacing(6);
+        for c in plan.iter().take(8) {
+            let why = match c.reason {
+                halvex_core::tidy::Reason::TooOld => "older than the limit",
+                halvex_core::tidy::Reason::OverLimit => "over the size limit",
+            };
+            let name = c.path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            list = list.push(row![l.body(name).width(Length::Fill), l.caption(format!("{} · {why}", super::format_size(c.size)))].spacing(12));
+        }
+        if plan.len() > 8 {
+            list = list.push(l.caption(format!("and {} more", plan.len() - 8)));
+        }
+        page = page.push(
+            container(
+                column![
+                    l.heading(format!("{} {} would go to the trash ({})", plan.len(), if plan.len() == 1 { "recording" } else { "recordings" }, super::format_size(total))),
+                    list,
+                    row![
+                        action(&l, Some("trash"), "Move to the trash", Kind::Danger, Some(Message::CleanupConfirm)),
+                        action(&l, None, "Keep them", Kind::Secondary, Some(Message::CleanupCancel)),
+                    ]
+                    .spacing(8),
+                ]
+                .spacing(12),
+            )
+            .padding(16)
+            .style(l.card()),
+        );
+    }
+    page.into()
 }
 
 fn niri_page(app: &App) -> Element<'_, Message> {
@@ -296,7 +389,7 @@ fn niri_page(app: &App) -> Element<'_, Message> {
             &l,
             "Window rules and keybinds",
             column![
-                container(text(snippet.clone()).size(12).font(crate::style::mono()).color(l.text2)).padding(14).width(Length::Fill).style(l.card()),
+                container(text(snippet.clone()).size(l.fs(12.0)).font(crate::style::mono()).color(l.text2)).padding(14).width(Length::Fill).style(l.card()),
                 container(action(&l, None, "Copy", Kind::Secondary, Some(Message::Copy(snippet)))).align_right(Length::Fill),
             ]
             .spacing(8)
@@ -305,6 +398,52 @@ fn niri_page(app: &App) -> Element<'_, Message> {
             &l,
             "About the control panel",
             group(&l, vec![setting(&l, "Kept out of recordings", "niri cannot hide an overlay from a screencast, it can only paint a black box over it. So the panel is shown only where the video cannot contain it: outside the area of a region recording, or while recording a window. A whole-monitor recording shows no panel; use the keybinds, the tray icon or the bar widget.", column![])])
+        ),
+    ]
+    .spacing(24)
+    .into()
+}
+
+/// The version of KDE's shell, asked for once.
+fn kde_version() -> &'static str {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION.get_or_init(|| {
+        std::process::Command::new("plasmashell")
+            .arg("--version")
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|v| v.trim().trim_start_matches("plasmashell").trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "not detected".into())
+    })
+}
+
+fn kde_page(app: &App) -> Element<'_, Message> {
+    let l = app.look;
+    let monitors = if app.outputs.is_empty() {
+        "none found".to_string()
+    } else {
+        app.outputs.iter().map(|o| format!("{} {}×{}", o.name, o.width, o.height)).collect::<Vec<_>>().join(", ")
+    };
+    let keys: Element<'_, Message> = match &app.keys {
+        None => group(&l, vec![setting(&l, "Global keys", "Asking KDE to register them…", column![])]),
+        Some(Err(e)) => group(
+            &l,
+            vec![setting(&l, "Global keys", &format!("KDE did not accept them: {e}. The `halvex` commands still work from a launcher or a terminal."), column![])],
+        ),
+        Some(Ok(bound)) => group(
+            &l,
+            bound.iter().map(|b| info(app, &b.label, if b.keys.is_empty() { "no key set".to_string() } else { b.keys.clone() })).collect(),
+        ),
+    };
+    column![
+        section(&l, "Desktop", group(&l, vec![info(app, "Plasma", kde_version().to_string()), info(app, "Monitors", monitors), info(app, "Screenshots", "taken by spectacle".into())])),
+        section(&l, "Global keys", keys),
+        section(
+            &l,
+            "About the control panel",
+            group(&l, vec![setting(&l, "Kept out of recordings", "A screen recording can include anything drawn above the windows, so the panel is shown only where the video cannot contain it: outside the area of a region recording, or while recording a window. A whole-monitor recording shows no panel; use the keys, the tray icon or the launcher actions.", column![])])
         ),
     ]
     .spacing(24)
@@ -321,5 +460,22 @@ fn about(app: &App) -> Element<'_, Message> {
         info(app, "Interface", "iced".into()),
     ];
     let _ = (Command::Open, Column::<Message>::new);
-    section(&l, "Halvex", group(&l, rows))
+    let s = &app.settings;
+    let mut updates = vec![
+        setting(&l, "Look for a newer version", "Asks GitHub for the latest release of Halvex. Nothing about you is sent.", action(&l, None, "Check now", Kind::Secondary, Some(Message::CheckUpdates))),
+        setting(&l, "Check by itself", "Once a day at most, when Halvex starts", switch(&l, s.check_updates, |v| Message::Change(Change::CheckUpdates(v)))),
+    ];
+    if let Some(status) = &app.update_status {
+        let button: Element<'_, Message> = match &app.update_url {
+            Some(url) => action(&l, Some("external"), "Open the download page", Kind::Primary, Some(Message::OpenUrl(url.clone()))).into(),
+            None => column![].into(),
+        };
+        updates.push(setting(&l, status, "", button));
+    }
+    let report_note = match &app.report_path {
+        Some(path) => format!("Saved as {}", path.display()),
+        None => "A text file with your versions, settings and Halvex's recent log, with your name and folders removed. Read it before you send it.".to_string(),
+    };
+    let problems = group(&l, vec![setting(&l, "Save a problem report", &report_note, action(&l, Some("download"), "Save report", Kind::Secondary, Some(Message::SaveReport)))]);
+    column![section(&l, "Halvex", group(&l, rows)), section(&l, "Updates", group(&l, updates)), section(&l, "Something wrong?", problems)].spacing(24).into()
 }

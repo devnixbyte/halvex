@@ -2,9 +2,11 @@
 
 use crate::{app::Message, style::Look};
 use iced::{
-    widget::{button, column, container, pick_list, row, space, text, toggler, Column},
+    mouse,
+    widget::{button, column, container, mouse_area, pick_list, row, space, stack, text, toggler, Column},
     Alignment, Element, Length,
 };
+use layershellev::ResizeEdge;
 
 /// A value in a drop-down with the text shown for it.
 #[derive(Clone, Debug)]
@@ -40,10 +42,11 @@ where
     let look = *l;
     pick_list(options, selected, move |c: Choice<T>| on(c.value))
         .padding([6, 10])
-        .text_size(13)
+        .text_size(l.fs(13.0))
         .style(move |theme, status| {
             let mut style = pick_list::default(theme, status);
-            style.background = iced::Background::Color(look.surface);
+            // A little lighter than the row it sits in, so the box can be seen.
+            style.background = iced::Background::Color(crate::style::mix(look.surface, look.text, 0.09));
             style.border = iced::Border { radius: look.radius.into(), ..Default::default() };
             style.text_color = look.text;
             style.placeholder_color = look.muted;
@@ -69,7 +72,7 @@ where
 {
     let items = options.iter().map(|(value, label)| {
         let active = value == current;
-        button(text(label.to_string()).size(13).center())
+        button(text(label.to_string()).size(l.fs(13.0)).center())
             .padding([6, 14])
             .style(l.segment(active))
             .on_press(on(value.clone()))
@@ -83,6 +86,11 @@ where
 
 /// A selectable card with an icon, a title and a line of detail.
 pub fn tile<'a>(l: &Look, icon: &str, title: &str, detail: &str, active: bool, press: Message) -> Element<'a, Message> {
+    tile_sized(l, icon, title, detail, active, press, None)
+}
+
+/// A tile with a set height, so tiles side by side match whatever their words wrap to.
+pub fn tile_sized<'a>(l: &Look, icon: &str, title: &str, detail: &str, active: bool, press: Message, height: Option<f32>) -> Element<'a, Message> {
     let tint = if active { l.accent } else { l.text2 };
     let badge = container(l.icon(icon, 20.0, tint))
         .padding(4)
@@ -92,13 +100,14 @@ pub fn tile<'a>(l: &Look, icon: &str, title: &str, detail: &str, active: bool, p
     button(
         row![
             badge,
-            column![l.body(title.to_string()).font(crate::style::semibold()), l.caption(detail.to_string())].spacing(1)
+            column![l.body(title.to_string()).font(crate::style::semibold()), l.caption(detail.to_string())].spacing(1).width(Length::Fill)
         ]
         .spacing(12)
         .align_y(Alignment::Center),
     )
     .padding([10, 12])
     .width(Length::Fill)
+    .height(height.map_or(Length::Shrink, |h| Length::Fixed(h * l.scale.max(0.8) * l.text_scale.max(1.0))))
     .style(l.tile(active))
     .on_press(press)
     .into()
@@ -168,7 +177,7 @@ pub fn action<'a>(l: &Look, icon: Option<&str>, label: &str, kind: Kind, press: 
         content = content.push(l.icon(icon, 16.0, color));
     }
     if !label.is_empty() {
-        content = content.push(text(label.to_string()).size(13));
+        content = content.push(text(label.to_string()).size(l.fs(13.0)));
     }
     let b = button(content).padding(if label.is_empty() { [8, 8] } else { [8, 14] });
     let b = match kind {
@@ -178,4 +187,97 @@ pub fn action<'a>(l: &Look, icon: Option<&str>, label: &str, kind: Kind, press: 
         Kind::Ghost => b.style(l.ghost()),
     };
     b.on_press_maybe(press)
+}
+
+// ---- window frame, for desktops that leave the title bar to the application (KDE) ----
+
+/// One window button: a 34 px soft square with a crisp glyph. Pointing at it tints it; the close button
+/// tints red and its glyph turns red.
+fn window_button<'a>(l: &Look, icon: &str, press: Message, danger: bool) -> Element<'a, Message> {
+    let (bg, text, error) = (l.bg, l.text, l.error);
+    let hover_glyph = if danger { error } else { text };
+    let glyph = iced::widget::svg(crate::icons::icon(icon))
+        .width(34)
+        .height(34)
+        .style(move |_, status| iced::widget::svg::Style {
+            color: Some(if matches!(status, iced::widget::svg::Status::Hovered) { hover_glyph } else { text }),
+        });
+    button(glyph)
+        .padding(0)
+        .style(move |_, status| {
+            let tint = if danger { error } else { text };
+            let amount = if danger { 0.22 } else { 0.10 };
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            let pressed = matches!(status, button::Status::Pressed);
+            let background = hovered.then(|| iced::Background::Color(crate::style::mix(bg, tint, if pressed { amount * 1.5 } else { amount })));
+            button::Style { background, text_color: text, border: iced::border::rounded(9), ..Default::default() }
+        })
+        .on_press(press)
+        .into()
+}
+
+/// Minimize, maximize and close.
+pub fn window_buttons<'a>(l: &Look, close: Message) -> Element<'a, Message> {
+    row![
+        window_button(l, "win-minimize", Message::WindowMinimize, false),
+        window_button(l, "win-maximize", Message::WindowMaximize, false),
+        window_button(l, "win-close", close, true),
+    ]
+    .spacing(4)
+    .into()
+}
+
+/// Makes `bar` the part of the window that is dragged to move it, and double-clicked to maximize it.
+pub fn draggable<'a>(bar: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    mouse_area(bar).on_press(Message::WindowDrag).on_double_click(Message::WindowMaximize).into()
+}
+
+/// The title bar of a window Halvex frames itself.
+pub fn title_bar<'a>(l: &Look, title: &str, close: Message) -> Element<'a, Message> {
+    let line = l.border;
+    let bar = container(
+        row![l.secondary_text(title.to_string()).width(Length::Fill), window_buttons(l, close)].align_y(Alignment::Center),
+    )
+    .padding(iced::Padding { top: 5.0, right: 8.0, bottom: 5.0, left: 16.0 })
+    .width(Length::Fill)
+    .height(44)
+    .style({
+        let bg = l.bg;
+        move |_: &iced::Theme| container::Style { background: Some(iced::Background::Color(bg)), ..Default::default() }
+    });
+    column![
+        draggable(bar),
+        container(space().height(1)).width(Length::Fill).style(move |_: &iced::Theme| container::Style {
+            background: Some(iced::Background::Color(line)),
+            ..Default::default()
+        })
+    ]
+    .into()
+}
+
+/// Thin strips along the edges and corners that start a resize when pressed: a window without a frame
+/// from the desktop has no border to grab.
+pub fn resize_edges<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    const EDGE: f32 = 5.0;
+    const CORNER: f32 = 12.0;
+    let strip = |edge: ResizeEdge, w: Length, h: Length, interaction: mouse::Interaction| -> Element<'a, Message> {
+        mouse_area(space().width(w).height(h)).on_press(Message::WindowResize(edge)).interaction(interaction).into()
+    };
+    use iced::alignment::{Horizontal as H, Vertical as V};
+    let place = |e: Element<'a, Message>, x: H, y: V| -> Element<'a, Message> {
+        container(e).width(Length::Fill).height(Length::Fill).align_x(x).align_y(y).into()
+    };
+    let fixed = |v: f32| Length::Fixed(v);
+    stack![
+        content.into(),
+        place(strip(ResizeEdge::Top, Length::Fill, fixed(EDGE), mouse::Interaction::ResizingVertically), H::Left, V::Top),
+        place(strip(ResizeEdge::Bottom, Length::Fill, fixed(EDGE), mouse::Interaction::ResizingVertically), H::Left, V::Bottom),
+        place(strip(ResizeEdge::Left, fixed(EDGE), Length::Fill, mouse::Interaction::ResizingHorizontally), H::Left, V::Top),
+        place(strip(ResizeEdge::Right, fixed(EDGE), Length::Fill, mouse::Interaction::ResizingHorizontally), H::Right, V::Top),
+        place(strip(ResizeEdge::TopLeft, fixed(CORNER), fixed(CORNER), mouse::Interaction::ResizingDiagonallyDown), H::Left, V::Top),
+        place(strip(ResizeEdge::TopRight, fixed(CORNER), fixed(CORNER), mouse::Interaction::ResizingDiagonallyUp), H::Right, V::Top),
+        place(strip(ResizeEdge::BottomLeft, fixed(CORNER), fixed(CORNER), mouse::Interaction::ResizingDiagonallyUp), H::Left, V::Bottom),
+        place(strip(ResizeEdge::BottomRight, fixed(CORNER), fixed(CORNER), mouse::Interaction::ResizingDiagonallyDown), H::Right, V::Bottom),
+    ]
+    .into()
 }

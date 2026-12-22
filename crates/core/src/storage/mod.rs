@@ -124,7 +124,8 @@ pub fn thumbnail(entry: &Entry) -> Result<PathBuf> {
         .join("halvex/thumbnails");
     std::fs::create_dir_all(&dir)?;
     let mut hasher = DefaultHasher::new();
-    (&entry.path, entry.size, entry.modified).hash(&mut hasher);
+    // The "v2" is part of the name so thumbnails made before they were cropped to 16:9 are made again.
+    ("v2", &entry.path, entry.size, entry.modified).hash(&mut hasher);
     let target = dir.join(format!("{:016x}.jpg", hasher.finish()));
     if target.exists() {
         return Ok(target);
@@ -133,7 +134,7 @@ pub fn thumbnail(entry: &Entry) -> Result<PathBuf> {
         let ok = Command::new("ffmpeg")
             .args(["-hide_banner", "-loglevel", "error", "-y", "-ss", seek, "-i"])
             .arg(&entry.path)
-            .args(["-frames:v", "1", "-vf", "scale=384:-2"])
+            .args(["-frames:v", "1", "-vf", "scale=384:216:force_original_aspect_ratio=increase,crop=384:216"])
             .arg(&target)
             .status()
             .context("could not run ffmpeg")?

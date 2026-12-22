@@ -34,3 +34,14 @@ pub fn open(path: &Path) {
         tracing::warn!("could not open {}: {e}", path.display());
     }
 }
+
+/// Opens a web address in the default browser.
+pub fn open_url(url: &str) {
+    // Only web addresses: whatever the server said, this never starts anything else.
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return;
+    }
+    if let Err(e) = std::process::Command::new("xdg-open").arg(url).spawn() {
+        tracing::warn!("could not open {url}: {e}");
+    }
+}

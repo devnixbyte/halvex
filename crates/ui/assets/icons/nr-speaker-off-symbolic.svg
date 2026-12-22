@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24">
+<path d="M4 9.9L8 9.9L8 8.1L4 8.1Z"/>
+<path d="M8.56 9.7L13.56 5.7L12.44 4.3L7.44 8.3Z"/>
+<path d="M12.1 5L12.1 19L13.9 19L13.9 5Z"/>
+<path d="M13.56 18.3L8.56 14.3L7.44 15.7L12.44 19.7Z"/>
+<path d="M8 14.1L4 14.1L4 15.9L8 15.9Z"/>
+<path d="M4.9 15L4.9 9L3.1 9L3.1 15Z"/>
+<circle cx="4" cy="9" r="0.9"/>
+<circle cx="8" cy="9" r="0.9"/>
+<circle cx="13" cy="5" r="0.9"/>
+<circle cx="13" cy="19" r="0.9"/>
+<circle cx="8" cy="15" r="0.9"/>
+<circle cx="4" cy="15" r="0.9"/>
+<path d="M15.86 10.14L20.86 15.14L22.14 13.86L17.14 8.86Z"/>
+<circle cx="16.5" cy="9.5" r="0.9"/>
+<circle cx="21.5" cy="14.5" r="0.9"/>
+<path d="M20.86 8.86L15.86 13.86L17.14 15.14L22.14 10.14Z"/>
+<circle cx="21.5" cy="9.5" r="0.9"/>
+<circle cx="16.5" cy="14.5" r="0.9"/>
+</svg>

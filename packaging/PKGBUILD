@@ -1,0 +1,57 @@
+# Maintainer: Halvex contributors
+# Builds from the surrounding source tree: run `makepkg -si` in this directory.
+pkgname=halvex
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Native Wayland screen recorder for the niri compositor (iced, PipeWire, GStreamer)'
+arch=('x86_64' 'aarch64')
+url='https://example.invalid/halvex'
+license=('GPL-3.0-or-later')
+depends=(
+  'vulkan-icd-loader' 'libxkbcommon'
+  'gstreamer' 'gst-plugins-base' 'gst-plugins-good' 'gst-plugins-bad' 'gst-plugins-ugly'
+  'gst-plugin-pipewire' 'gst-plugin-va' 'gst-libav'
+  'pipewire' 'wireplumber' 'xdg-desktop-portal' 'ffmpeg'
+)
+optdepends=(
+  'xdg-desktop-portal-gnome: screen sharing portal that niri supports'
+  'grim: screenshot editor (capture)'
+  'wl-clipboard: screenshot editor (copy to the clipboard)'
+  'tesseract: copy the text in a screenshot'
+  'tesseract-data-eng: English text recognition'
+  'zbar: read QR codes in a screenshot'
+  'libva-mesa-driver: VA-API hardware encoding on AMD'
+  'intel-media-driver: VA-API hardware encoding on Intel'
+  'nvidia-utils: NVENC hardware encoding on NVIDIA'
+)
+makedepends=('cargo' 'pkgconf' 'clang')
+options=('!lto')
+
+_root="$startdir/.."
+
+prepare() {
+  cd "$_root"
+  cargo fetch --locked 2>/dev/null || cargo fetch
+}
+
+build() {
+  cd "$_root"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --release --frozen 2>/dev/null || cargo build --release
+}
+
+check() {
+  cd "$_root"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo test --release --workspace
+}
+
+package() {
+  cd "$_root"
+  install -Dm755 "$srcdir/target/release/halvex" "$pkgdir/usr/bin/halvex"
+  install -Dm644 data/dev.halvex.Halvex.desktop \
+    "$pkgdir/usr/share/applications/dev.halvex.Halvex.desktop"
+  install -Dm644 data/dev.halvex.Halvex.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/dev.halvex.Halvex.svg"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

@@ -1,0 +1,651 @@
+//! The screenshot editor: freeze the screen, pick an area, mark it up, then copy, save, pin it
+//! or read its text or QR code.
+//!
+//! This module holds the state and the actions; `view` draws it. Heavy work (capturing, encoding,
+//! text recognition) runs on a thread and reports back through `Msg::Finished`.
+
+pub mod pin;
+pub mod render;
+pub mod shape;
+pub mod view;
+
+use crate::{
+    app::{Message, Shared},
+    ext,
+    region::Rect,
+    screenshot,
+    style::ToastKind,
+};
+use iced::{widget::image, Task};
+use halvex_core::{config::Settings, niri::Output};
+use render::Frame;
+use shape::{Kind, Pt, Rgb, Shape, Tool};
+use std::{collections::HashMap, io::Write, path::PathBuf, process::{Command, Stdio}, sync::Arc};
+
+/// The colours offered in the toolbar.
+pub const COLORS: [Rgb; 6] = [
+    [239, 68, 68],
+    [249, 115, 22],
+    [250, 204, 21],
+    [34, 197, 94],
+    [59, 130, 246],
+    [255, 255, 255],
+];
+
+/// Stroke widths offered in the toolbar, in logical pixels.
+pub const WIDTHS: [f64; 3] = [3.0, 5.0, 8.0];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PinImage {
+    pub output: String,
+    /// Where the selection was, in logical pixels of the monitor.
+    pub at: (f64, f64),
+    pub size: (f64, f64),
+    pub handle: image::Handle,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Finished {
+    Copied,
+    Saved(PathBuf),
+    Read { what: &'static str, text: String },
+    Pinned(PinImage),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Msg {
+    Captured(Shared<Result<Vec<(String, Frame)>, String>>),
+    Select(String, Option<Rect>),
+    SelectAll,
+    Tool(Tool),
+    Color(Rgb),
+    Width(f64),
+    Commit(Shape),
+    Undo,
+    Redo,
+    TextAt(Pt),
+    TextInput(String),
+    TextCommit,
+    TextCancel,
+    Copy,
+    Save,
+    Pin,
+    EditWindow,
+    /// Zoom steps and presets for the editor window.
+    ZoomIn,
+    ZoomOut,
+    ZoomFit,
+    ZoomActual,
+    ReadText,
+    ReadQr,
+    Finished(Result<Finished, String>),
+}
+
+/// What the app has to do after a message.
+pub enum Outcome {
+    None,
+    /// Close the editor and show a message.
+    CloseWith(String, ToastKind),
+    CloseSaved(PathBuf),
+    CloseAndPin(PinImage),
+    Failed(String),
+    /// Move the editor into a window of its own.
+    Detach,
+}
+
+pub struct Snip {
+    /// Monitors and their logical sizes, in the order niri lists them.
+    pub outputs: Vec<(String, (f64, f64))>,
+    pub frames: HashMap<String, Arc<Frame>>,
+    pub handles: HashMap<String, image::Handle>,
+    /// The monitor the selection is on.
+    pub active: Option<String>,
+    pub sel: Option<Rect>,
+    pub tool: Tool,
+    pub color: Rgb,
+    pub width: f64,
+    pub shapes: Vec<Shape>,
+    undone: Vec<Shape>,
+    /// A text box being typed: where it sits and what it says.
+    pub text: Option<(Pt, String)>,
+    /// What the editor is busy with, shown instead of the toolbar.
+    pub busy: Option<&'static str>,
+    /// Editing in a window of its own (one picture, no selection to adjust) instead of over the screen.
+    pub windowed: bool,
+    /// Editor window: the zoom chosen (`None` fits the picture to the window), what was last done, and the
+    /// zoom the last frame was laid out with, so a step starts from what is on screen.
+    pub zoom: Option<f32>,
+    pub note: Option<String>,
+    pub shown_zoom: std::cell::Cell<f32>,
+    settings: Settings,
+    /// For the timing log: when the command arrived, and which stages were already reported.
+    started: std::time::Instant,
+    pub stages: std::cell::Cell<u8>,
+}
+
+pub fn text_input_id() -> iced::widget::Id {
+    iced::widget::Id::new("snip-text")
+}
+
+impl Snip {
+    pub fn new(settings: Settings, outputs: &[Output]) -> Self {
+        Self {
+            outputs: outputs.iter().map(|o| (o.name.clone(), (f64::from(o.width), f64::from(o.height)))).collect(),
+            frames: HashMap::new(),
+            handles: HashMap::new(),
+            active: None,
+            sel: None,
+            tool: Tool::Select,
+            color: COLORS[0],
+            width: WIDTHS[0],
+            shapes: Vec::new(),
+            undone: Vec::new(),
+            text: None,
+            busy: None,
+            windowed: false,
+            zoom: None,
+            note: None,
+            shown_zoom: std::cell::Cell::new(1.0),
+            settings,
+            started: std::time::Instant::now(),
+            stages: std::cell::Cell::new(0),
+        }
+    }
+
+    /// The name the picture goes by when it is edited in a window.
+    pub const WINDOW: &'static str = "edit";
+
+    /// An editor for one picture in a window of its own.
+    pub fn for_picture(settings: Settings, frame: Frame, shapes: Vec<Shape>, like: Option<&Snip>) -> Snip {
+        let (w, h) = frame.logical;
+        let mut snip = Snip::new(settings, &[]);
+        snip.outputs = vec![(Self::WINDOW.to_string(), (w, h))];
+        snip.handles.insert(Self::WINDOW.to_string(), image::Handle::from_rgba(frame.width, frame.height, frame.rgba.clone()));
+        snip.frames.insert(Self::WINDOW.to_string(), Arc::new(frame));
+        snip.active = Some(Self::WINDOW.to_string());
+        snip.sel = Some(Rect { x: 0.0, y: 0.0, w, h });
+        snip.shapes = shapes;
+        snip.windowed = true;
+        snip.tool = Tool::Pen;
+        if let Some(from) = like {
+            snip.color = from.color;
+            snip.width = from.width;
+        }
+        snip
+    }
+
+    /// The selected area with its markup, as an editor in a window; every shape stays editable.
+    pub fn detached(&mut self) -> Option<Snip> {
+        let (frame, crop, shapes) = self.job()?;
+        let cropped = frame.cropped(crop).ok()?;
+        let shapes = shapes.iter().map(|s| s.shifted(-crop.x, -crop.y)).collect();
+        Some(Snip::for_picture(self.settings.clone(), cropped, shapes, Some(self)))
+    }
+
+    /// Logs how long the editor took to reach a stage, once per stage (`HALVEX_LOG=info`).
+    pub fn stage(&self, bit: u8, what: &str) {
+        if self.stages.get() & bit == 0 {
+            self.stages.set(self.stages.get() | bit);
+            tracing::info!(target: "timing", "{:>4} ms  {what}", self.started.elapsed().as_millis());
+        }
+    }
+
+    pub fn ready(&self) -> bool {
+        !self.frames.is_empty()
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.shapes.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.undone.is_empty()
+    }
+
+    /// Grabs every monitor on a thread. The result arrives as `Msg::Captured`.
+    /// `settle` is how long to wait for a window that was just closed to leave the screen.
+    pub fn capture(outputs: Vec<(String, (f64, f64))>, settle: std::time::Duration) {
+        std::thread::spawn(move || {
+            std::thread::sleep(settle);
+            let jobs: Vec<_> = outputs
+                .into_iter()
+                .map(|(name, logical)| {
+                    std::thread::spawn(move || grab(&name, logical).map(|frame| (name, frame)))
+                })
+                .collect();
+            let result: Result<Vec<_>, String> = jobs
+                .into_iter()
+                .map(|j| j.join().unwrap_or_else(|_| Err("the capture thread crashed".to_string())))
+                .collect();
+            ext::emit(Message::Snip(Msg::Captured(Shared::new(result))));
+        });
+    }
+
+    fn commit_text(&mut self) {
+        if let Some((at, text)) = self.text.take() {
+            if !text.trim().is_empty() {
+                self.shapes.push(Shape { kind: Kind::Text { at, text }, color: self.color, width: self.width });
+                self.undone.clear();
+            }
+        }
+    }
+
+    /// What the actions work on: the frame of the selected monitor, the area, the shapes.
+    fn job(&mut self) -> Option<(Arc<Frame>, Rect, Vec<Shape>)> {
+        self.commit_text();
+        let frame = self.frames.get(self.active.as_ref()?)?.clone();
+        Some((frame, self.sel?, self.shapes.clone()))
+    }
+
+    pub fn update(&mut self, msg: Msg) -> (Task<Message>, Outcome) {
+        let none = |t: Task<Message>| (t, Outcome::None);
+        match msg {
+            Msg::Captured(shared) => match shared.take() {
+                Some(Ok(frames)) => {
+                    for (name, frame) in frames {
+                        self.handles
+                            .insert(name.clone(), image::Handle::from_rgba(frame.width, frame.height, frame.rgba.clone()));
+                        self.frames.insert(name, Arc::new(frame));
+                    }
+                    none(Task::none())
+                }
+                Some(Err(e)) => (Task::none(), Outcome::Failed(e)),
+                None => none(Task::none()),
+            },
+            Msg::Select(output, rect) => {
+                self.commit_text();
+                if self.active.as_ref() != Some(&output) {
+                    self.shapes.clear();
+                    self.undone.clear();
+                    self.text = None;
+                }
+                self.active = Some(output);
+                self.sel = rect;
+                none(Task::none())
+            }
+            Msg::SelectAll => {
+                let target = self.active.clone().or_else(|| self.outputs.first().map(|(n, _)| n.clone()));
+                if let Some(name) = target {
+                    if let Some((_, (w, h))) = self.outputs.iter().find(|(n, _)| *n == name) {
+                        self.sel = Some(Rect { x: 0.0, y: 0.0, w: *w, h: *h });
+                        self.active = Some(name);
+                    }
+                }
+                none(Task::none())
+            }
+            Msg::Tool(tool) => {
+                self.commit_text();
+                self.tool = tool;
+                none(Task::none())
+            }
+            Msg::Color(c) => {
+                self.color = c;
+                none(Task::none())
+            }
+            Msg::Width(w) => {
+                self.width = w;
+                none(Task::none())
+            }
+            Msg::Commit(shape) => {
+                self.commit_text();
+                self.shapes.push(shape);
+                self.undone.clear();
+                none(Task::none())
+            }
+            Msg::Undo => {
+                if self.text.take().is_none() {
+                    if let Some(s) = self.shapes.pop() {
+                        self.undone.push(s);
+                    }
+                }
+                none(Task::none())
+            }
+            Msg::Redo => {
+                if let Some(s) = self.undone.pop() {
+                    self.shapes.push(s);
+                }
+                none(Task::none())
+            }
+            Msg::TextAt(at) => {
+                self.commit_text();
+                self.text = Some((at, String::new()));
+                none(iced::widget::operation::focus(text_input_id()))
+            }
+            Msg::TextInput(value) => {
+                if let Some((_, text)) = &mut self.text {
+                    *text = value;
+                }
+                none(Task::none())
+            }
+            Msg::TextCommit => {
+                self.commit_text();
+                none(Task::none())
+            }
+            Msg::TextCancel => {
+                self.text = None;
+                none(Task::none())
+            }
+            Msg::Copy => self.start("Copying…", |frame, crop, shapes| {
+                let png = render::png(&render::compose(&frame, crop, &shapes)?)?;
+                clipboard_image(&png)?;
+                Ok(Finished::Copied)
+            }),
+            Msg::Save => {
+                let settings = self.settings.clone();
+                self.start("Saving…", move |frame, crop, shapes| {
+                    let png = render::png(&render::compose(&frame, crop, &shapes)?)?;
+                    let path = screenshot::next_path(&settings).map_err(|e| format!("{e:#}"))?;
+                    std::fs::write(&path, png).map_err(|e| format!("could not save {}: {e}", path.display()))?;
+                    Ok(Finished::Saved(path))
+                })
+            }
+            Msg::Pin => {
+                let output = self.active.clone().unwrap_or_default();
+                self.start("Pinning…", move |frame, crop, shapes| {
+                    let img = render::compose(&frame, crop, &shapes)?;
+                    let handle = image::Handle::from_rgba(img.width(), img.height(), img.into_raw());
+                    Ok(Finished::Pinned(PinImage { output, at: (crop.x, crop.y), size: (crop.w, crop.h), handle }))
+                })
+            }
+            Msg::EditWindow => {
+                if self.busy.is_some() || self.windowed {
+                    return none(Task::none());
+                }
+                (Task::none(), Outcome::Detach)
+            }
+            Msg::ZoomIn | Msg::ZoomOut => {
+                let step = if msg == Msg::ZoomIn { 1.25 } else { 0.8 };
+                self.zoom = Some((self.shown_zoom.get() * step).clamp(0.1, 8.0));
+                none(Task::none())
+            }
+            Msg::ZoomFit => {
+                self.zoom = None;
+                none(Task::none())
+            }
+            Msg::ZoomActual => {
+                self.zoom = Some(1.0);
+                none(Task::none())
+            }
+            Msg::ReadText => self.start("Reading text…", |frame, crop, _| read(&frame, crop, "text")),
+            Msg::ReadQr => self.start("Looking for a QR code…", |frame, crop, _| read(&frame, crop, "QR code")),
+            Msg::Finished(result) => {
+                self.busy = None;
+                match result {
+                    Ok(Finished::Copied) => (Task::none(), Outcome::CloseWith("Copied to the clipboard".into(), ToastKind::Info)),
+                    Ok(Finished::Saved(path)) => (Task::none(), Outcome::CloseSaved(path)),
+                    Ok(Finished::Read { what, text }) => {
+                        let text = text.trim().to_string();
+                        if text.is_empty() {
+                            let msg = format!("No {what} found in that area");
+                            (Task::none(), Outcome::CloseWith(msg, ToastKind::Info))
+                        } else {
+                            let preview: String = text.chars().take(70).collect();
+                            let dots = if text.chars().count() > 70 { "…" } else { "" };
+                            let msg = format!("Copied {what}: {}{dots}", preview.replace('\n', " "));
+                            (Task::none(), Outcome::CloseWith(msg, ToastKind::Info))
+                        }
+                    }
+                    Ok(Finished::Pinned(pin)) => (Task::none(), Outcome::CloseAndPin(pin)),
+                    Err(e) => (Task::none(), Outcome::Failed(e)),
+                }
+            }
+        }
+    }
+
+    /// Runs `work` on a thread against the current selection.
+    fn start(
+        &mut self,
+        label: &'static str,
+        work: impl FnOnce(Arc<Frame>, Rect, Vec<Shape>) -> Result<Finished, String> + Send + 'static,
+    ) -> (Task<Message>, Outcome) {
+        if self.busy.is_some() {
+            return (Task::none(), Outcome::None);
+        }
+        let Some((frame, crop, shapes)) = self.job() else { return (Task::none(), Outcome::None) };
+        self.busy = Some(label);
+        std::thread::spawn(move || {
+            let result = work(frame, crop, shapes);
+            ext::emit(Message::Snip(Msg::Finished(result)));
+        });
+        (Task::none(), Outcome::None)
+    }
+}
+
+/// One monitor, frozen. A debug build can use `HALVEX_TEST_IMAGE` instead of the real screen.
+fn grab(name: &str, logical: (f64, f64)) -> Result<Frame, String> {
+    if cfg!(debug_assertions) {
+        if let Some(path) = std::env::var_os("HALVEX_TEST_IMAGE") {
+            let bytes = std::fs::read(&path).map_err(|e| format!("test image: {e}"))?;
+            return Frame::from_png(&bytes, logical);
+        }
+    }
+    // Raw pixels: no encoding on grim's side and no decoding on ours.
+    let out = Command::new("grim")
+        .args(["-o", name, "-t", "ppm", "-"])
+        .output()
+        .map_err(|e| format!("screenshots need the 'grim' package ({e})"))?;
+    if !out.status.success() {
+        return Err(format!("grim failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Frame::from_ppm(&out.stdout, logical)
+}
+
+fn pipe(command: &mut Command, data: &[u8]) -> Result<(), String> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("copying needs the 'wl-clipboard' package ({e})"))?;
+    child
+        .stdin
+        .take()
+        .ok_or("no pipe to wl-copy")?
+        .write_all(data)
+        .map_err(|e| format!("could not copy: {e}"))?;
+    let status = child.wait().map_err(|e| format!("could not copy: {e}"))?;
+    status.success().then_some(()).ok_or_else(|| "wl-copy failed".to_string())
+}
+
+pub fn clipboard_image(png: &[u8]) -> Result<(), String> {
+    pipe(Command::new("wl-copy").args(["--type", "image/png"]), png)
+}
+
+fn clipboard_text(text: &str) -> Result<(), String> {
+    pipe(&mut Command::new("wl-copy"), text.as_bytes())
+}
+
+/// Text (tesseract) or a QR code (zbar) in the area, copied to the clipboard.
+fn read(frame: &Frame, crop: Rect, what: &'static str) -> Result<Finished, String> {
+    let img = render::compose(frame, crop, &[])?;
+    let dir = crate::cli::runtime_dir().unwrap_or_else(|| std::env::temp_dir().join("halvex"));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file = dir.join(format!("snip-read-{}.png", std::process::id()));
+    std::fs::write(&file, render::png(&img)?).map_err(|e| e.to_string())?;
+    let output = if what == "text" {
+        Command::new("tesseract").arg(&file).arg("stdout").output().map_err(|e| format!("reading text needs the 'tesseract' package ({e})"))
+    } else {
+        Command::new("zbarimg").args(["--quiet", "--raw"]).arg(&file).output().map_err(|e| format!("reading QR codes needs the 'zbar' package ({e})"))
+    };
+    let _ = std::fs::remove_file(&file);
+    let output = output?;
+    // zbarimg exits with 4 when it simply finds no code.
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !output.status.success() && !(what == "QR code" && output.status.code() == Some(4)) {
+        return Err(format!("could not read the {what}: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    if !text.is_empty() {
+        clipboard_text(&text)?;
+    }
+    Ok(Finished::Read { what, text })
+}
+
+/// Debug builds only: scripted input for screenshots and tests, since nothing here can type or click.
+/// `HALVEX_SNIP_SELECT=x,y,w,h` picks the area, `HALVEX_SNIP_DEMO=1` adds one of each shape and
+/// `HALVEX_SNIP_ACTION=copy|save|pin|edit|text|qr` runs an action after two seconds.
+pub fn debug_script(first_output: &str) -> Vec<(u64, Msg)> {
+    let mut script = Vec::new();
+    if !cfg!(debug_assertions) {
+        return script;
+    }
+    let mut area = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+    if let Ok(v) = std::env::var("HALVEX_SNIP_SELECT") {
+        let n: Vec<f64> = v.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+        if n.len() == 4 {
+            area = Rect { x: n[0], y: n[1], w: n[2], h: n[3] };
+            script.push((0, Msg::Select(first_output.to_string(), Some(area))));
+        }
+    }
+    if std::env::var_os("HALVEX_SNIP_DEMO").is_some() && area.w > 0.0 {
+        let (x, y, w, h) = (area.x, area.y, area.w, area.h);
+        let red = COLORS[0];
+        let shapes = [
+            (Kind::Rect(Rect { x: x + w * 0.05, y: y + h * 0.1, w: w * 0.4, h: h * 0.3 }), red, 4.0),
+            (Kind::Arrow((x + w * 0.9, y + h * 0.15), (x + w * 0.5, y + h * 0.3)), COLORS[1], 5.0),
+            (Kind::Ellipse(Rect { x: x + w * 0.1, y: y + h * 0.5, w: w * 0.3, h: h * 0.3 }), COLORS[4], 4.0),
+            (Kind::Highlight(Rect { x: x + w * 0.5, y: y + h * 0.5, w: w * 0.4, h: h * 0.1 }), COLORS[2], 4.0),
+            (Kind::Blur(Rect { x: x + w * 0.02, y: y + h * 0.26, w: w * 0.5, h: h * 0.08 }), COLORS[0], 4.0),
+            (Kind::Text { at: (x + w * 0.08, y + h * 0.85), text: "Marked up".into() }, COLORS[3], 5.0),
+            (Kind::Pen(vec![(x + w * 0.5, y + h * 0.05), (x + w * 0.6, y + h * 0.09), (x + w * 0.7, y + h * 0.04), (x + w * 0.8, y + h * 0.08)]), COLORS[5], 3.0),
+        ];
+        for (kind, color, width) in shapes {
+            script.push((0, Msg::Commit(Shape { kind, color, width })));
+        }
+    }
+    let action = match std::env::var("HALVEX_SNIP_ACTION").as_deref() {
+        Ok("copy") => Some(Msg::Copy),
+        Ok("save") => Some(Msg::Save),
+        Ok("pin") => Some(Msg::Pin),
+        Ok("edit") => Some(Msg::EditWindow),
+        Ok("text") => Some(Msg::ReadText),
+        Ok("qr") => Some(Msg::ReadQr),
+        _ => None,
+    };
+    if let Some(action) = action {
+        let wait = std::env::var("HALVEX_SNIP_WAIT").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
+        script.push((wait, action));
+    }
+    script
+}
+
+#[cfg(test)]
+#[allow(unused_must_use)]
+mod tests {
+    use super::*;
+
+    fn snip() -> Snip {
+        let outputs = [Output {
+            name: "A".into(),
+            description: String::new(),
+            x: 0,
+            y: 0,
+            width: 200,
+            height: 100,
+            scale: 1.0,
+            refresh_hz: None,
+        }];
+        Snip::new(Settings::default(), &outputs)
+    }
+
+    fn arrow() -> Shape {
+        Shape { kind: Kind::Arrow((0.0, 0.0), (10.0, 10.0)), color: COLORS[0], width: 3.0 }
+    }
+
+    #[test]
+    fn detaching_keeps_the_area_and_moves_the_markup_with_it() {
+        let mut s = snip();
+        let rgba: Vec<u8> = (0..200 * 100).flat_map(|i| [(i % 200) as u8, (i / 200) as u8, 7, 255]).collect();
+        s.frames.insert("A".into(), Arc::new(Frame { width: 200, height: 100, rgba, logical: (200.0, 100.0) }));
+        s.update(Msg::Select("A".into(), Some(Rect { x: 50.0, y: 20.0, w: 80.0, h: 40.0 })));
+        s.update(Msg::Commit(Shape { kind: Kind::Rect(Rect { x: 60.0, y: 30.0, w: 10.0, h: 10.0 }), color: COLORS[1], width: 4.0 }));
+        let (_, outcome) = s.update(Msg::EditWindow);
+        assert!(matches!(outcome, Outcome::Detach));
+        let d = s.detached().expect("an area is selected");
+        assert!(d.windowed && d.ready());
+        assert_eq!(d.outputs, vec![(Snip::WINDOW.to_string(), (80.0, 40.0))]);
+        // The first pixel of the new picture is the pixel at (50, 20) of the old one.
+        assert_eq!(&d.frames[Snip::WINDOW].rgba[..3], &[50, 20, 7]);
+        // The markup moved by the crop origin and is still a shape that can be undone.
+        assert_eq!(d.shapes[0].kind, Kind::Rect(Rect { x: 10.0, y: 10.0, w: 10.0, h: 10.0 }));
+        assert_eq!((d.shapes[0].color, d.shapes[0].width), (COLORS[1], 4.0));
+        assert!(d.can_undo());
+        // Editing in a window cannot be detached again, and without a selection there is nothing to detach.
+        let mut d = d;
+        assert!(matches!(d.update(Msg::EditWindow).1, Outcome::None));
+        assert!(snip().detached().is_none());
+    }
+
+    #[test]
+    fn zoom_steps_start_from_what_is_on_screen() {
+        let mut s = snip();
+        s.shown_zoom.set(0.5);
+        s.update(Msg::ZoomIn);
+        assert_eq!(s.zoom, Some(0.625));
+        s.shown_zoom.set(1.0);
+        s.update(Msg::ZoomOut);
+        assert_eq!(s.zoom, Some(0.8));
+        s.update(Msg::ZoomActual);
+        assert_eq!(s.zoom, Some(1.0));
+        s.update(Msg::ZoomFit);
+        assert_eq!(s.zoom, None);
+        // Never beyond the limits, however many steps.
+        s.shown_zoom.set(8.0);
+        s.update(Msg::ZoomIn);
+        assert_eq!(s.zoom, Some(8.0));
+    }
+
+    #[test]
+    fn undo_and_redo_walk_the_history() {
+        let mut s = snip();
+        s.update(Msg::Commit(arrow()));
+        s.update(Msg::Commit(arrow()));
+        s.update(Msg::Undo);
+        assert_eq!((s.shapes.len(), s.can_redo()), (1, true));
+        s.update(Msg::Redo);
+        assert_eq!((s.shapes.len(), s.can_redo()), (2, false));
+        // A new shape forgets what was undone.
+        s.update(Msg::Undo);
+        s.update(Msg::Commit(arrow()));
+        assert!(!s.can_redo());
+    }
+
+    #[test]
+    fn typing_commits_text_and_blank_text_is_dropped() {
+        let mut s = snip();
+        let _ = s.update(Msg::TextAt((5.0, 5.0)));
+        s.update(Msg::TextInput("hello".into()));
+        s.update(Msg::TextCommit);
+        assert_eq!(s.shapes.len(), 1);
+        let _ = s.update(Msg::TextAt((9.0, 9.0)));
+        s.update(Msg::TextInput("   ".into()));
+        s.update(Msg::TextCommit);
+        assert_eq!(s.shapes.len(), 1);
+    }
+
+    #[test]
+    fn undo_first_cancels_the_text_being_typed() {
+        let mut s = snip();
+        s.update(Msg::Commit(arrow()));
+        let _ = s.update(Msg::TextAt((5.0, 5.0)));
+        s.update(Msg::Undo);
+        assert!(s.text.is_none());
+        assert_eq!(s.shapes.len(), 1);
+    }
+
+    #[test]
+    fn moving_to_another_monitor_drops_the_markup() {
+        let mut s = snip();
+        s.update(Msg::Select("A".into(), Some(Rect { x: 0.0, y: 0.0, w: 50.0, h: 50.0 })));
+        s.update(Msg::Commit(arrow()));
+        s.update(Msg::Select("B".into(), Some(Rect { x: 0.0, y: 0.0, w: 50.0, h: 50.0 })));
+        assert!(s.shapes.is_empty());
+    }
+
+    #[test]
+    fn select_all_covers_the_monitor() {
+        let mut s = snip();
+        s.update(Msg::SelectAll);
+        assert_eq!(s.sel, Some(Rect { x: 0.0, y: 0.0, w: 200.0, h: 100.0 }));
+        assert_eq!(s.active.as_deref(), Some("A"));
+    }
+}

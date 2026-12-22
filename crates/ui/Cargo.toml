@@ -1,0 +1,30 @@
+[package]
+name = "halvex-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "halvex"
+path = "src/main.rs"
+
+[dependencies]
+halvex-core = { path = "../core" }
+anyhow = "1"
+tracing = "0.1"
+iced = { version = "0.14", features = ["tokio", "svg", "image", "canvas", "advanced"] }
+iced_layershell = "0.19"
+iced_runtime = "0.14"
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "file_chooser"] }
+tokio = { version = "1", features = ["sync", "time", "rt"] }
+ksni = { version = "0.3", features = ["blocking"] }
+notify-rust = "4"
+chrono = "0.4"
+trash = "5"
+gst = { package = "gstreamer", version = "0.25" }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+layershellev = "0.19"
+image = { version = "0.25", default-features = false, features = ["png"] }
+resvg = { version = "0.45", default-features = false }
+tiny-skia = "0.11"
+ab_glyph = "0.2"

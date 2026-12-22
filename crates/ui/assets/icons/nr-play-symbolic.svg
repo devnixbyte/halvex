@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24">
+<path d="M8 5.5L19 12L8 18.5Z"/>
+<path d="M7.59 6.19L18.59 12.69L19.41 11.31L8.41 4.81Z"/>
+<path d="M18.59 11.31L7.59 17.81L8.41 19.19L19.41 12.69Z"/>
+<path d="M8.8 18.5L8.8 5.5L7.2 5.5L7.2 18.5Z"/>
+<circle cx="8" cy="5.5" r="0.8"/>
+<circle cx="19" cy="12" r="0.8"/>
+<circle cx="8" cy="18.5" r="0.8"/>
+</svg>

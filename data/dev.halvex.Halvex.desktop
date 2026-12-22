@@ -1,0 +1,29 @@
+[Desktop Entry]
+Type=Application
+Name=Halvex
+GenericName=Screen Recorder and Screenshot Tool
+Comment=Record your screen, or capture, mark up and pin screenshots, on niri
+Exec=halvex
+Icon=dev.halvex.Halvex
+Terminal=false
+Categories=AudioVideo;Recorder;
+Keywords=screen;recorder;screencast;capture;screenshot;annotate;ocr;niri;wayland;
+StartupNotify=true
+StartupWMClass=dev.halvex.Halvex
+Actions=Toggle;Region;Screenshot;Library;
+
+[Desktop Action Toggle]
+Name=Start or stop recording
+Exec=halvex toggle
+
+[Desktop Action Region]
+Name=Record a region
+Exec=halvex region
+
+[Desktop Action Screenshot]
+Name=Take a screenshot
+Exec=halvex screenshot
+
+[Desktop Action Library]
+Name=Open recordings and screenshots
+Exec=halvex library

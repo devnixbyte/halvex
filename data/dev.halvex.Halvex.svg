@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2f3a40"/>
+      <stop offset="1" stop-color="#1c2327"/>
+    </linearGradient>
+    <linearGradient id="leaf" gradientUnits="userSpaceOnUse" x1="38" y1="36" x2="90" y2="94">
+      <stop offset="0" stop-color="#c3d99a"/>
+      <stop offset="1" stop-color="#7fbf93"/>
+    </linearGradient>
+    <linearGradient id="rec" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f4908f"/>
+      <stop offset="1" stop-color="#e2666a"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="30" fill="url(#tile)"/>
+  <rect x="6.5" y="6.5" width="115" height="115" rx="29.5" fill="none" stroke="#ffffff" stroke-opacity="0.07"/>
+  <!-- Capture frame: the four corners of whatever is being recorded. -->
+  <path d="M29 47 V29 H47 M81 29 H99 V47 M99 81 V99 H81 M47 99 H29 V81" fill="none" stroke="#ebe6d1" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- The hexagon inside it, with a record dot cut into its centre. -->
+  <polygon points="64,39 86,51.5 86,76.5 64,89 42,76.5 42,51.5" fill="url(#leaf)" stroke="url(#leaf)" stroke-width="5" stroke-linejoin="round"/>
+  <circle cx="64" cy="64" r="9.5" fill="#1c2327"/>
+  <circle cx="64" cy="64" r="6.5" fill="url(#rec)"/>
+</svg>

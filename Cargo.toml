@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/ui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[profile.release]
+lto = "thin"
+strip = true
+
+# iced_layershell opens its xdg windows without an app id. The vendored copy adds one
+# (see vendor/PATCHES.md). Remove this when upstream supports it.
+[patch.crates-io]
+layershellev = { path = "vendor/layershellev" }
+iced_layershell = { path = "vendor/iced_layershell" }

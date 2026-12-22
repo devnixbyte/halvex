@@ -1,0 +1,15 @@
+{
+  "id": "halvex",
+  "name": "Halvex",
+  "description": "Start, stop and pause Halvex screen recordings from the bar, with a live timer",
+  "version": "0.1.0",
+  "requires_dms": ">=2.0.0",
+  "license": "MIT",
+  "author": "Halvex",
+  "icon": "screen_record",
+  "type": "widget",
+  "capabilities": ["dankbar-widget"],
+  "component": "./HalvexWidget.qml",
+  "dependencies": ["halvex"],
+  "permissions": ["shell_execute"]
+}

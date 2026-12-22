@@ -105,7 +105,7 @@ impl Look {
     }
 
     pub fn sidebar(&self) -> impl Fn(&Theme) -> container::Style {
-        let bg = self.sidebar;
+        let bg = self.bg;
         move |_| container::Style {
             background: Some(Background::Color(bg)),
             border: Border { radius: border::left(16.0), ..Default::default() },
@@ -114,10 +114,10 @@ impl Look {
     }
 
     pub fn card(&self) -> impl Fn(&Theme) -> container::Style {
-        let (bg, b, r) = (self.surface, self.border, self.radius);
+        let (bg, r) = (self.surface, self.radius);
         move |_| container::Style {
             background: Some(Background::Color(bg)),
-            border: Border { color: b, width: 1.0, radius: r.into() },
+            border: Border { radius: r.into(), ..Default::default() },
             ..Default::default()
         }
     }
@@ -128,9 +128,9 @@ impl Look {
             background: Some(Background::Color(bg)),
             border: Border { color: b, width: 1.0, radius: r.into() },
             shadow: Shadow {
-                color: Color { a: 0.35, ..Color::BLACK },
-                offset: iced::Vector::new(0.0, 8.0),
-                blur_radius: 24.0,
+                color: Color { a: 0.18, ..Color::BLACK },
+                offset: iced::Vector::new(0.0, 4.0),
+                blur_radius: 14.0,
             },
             ..Default::default()
         }
@@ -138,10 +138,10 @@ impl Look {
 
     /// A small rounded label, e.g. a metadata chip.
     pub fn chip(&self) -> impl Fn(&Theme) -> container::Style {
-        let (bg, b) = (self.surface, self.border);
+        let bg = self.surface;
         move |_| container::Style {
             background: Some(Background::Color(bg)),
-            border: Border { color: b, width: 1.0, radius: 999.0.into() },
+            border: Border { radius: 999.0.into(), ..Default::default() },
             ..Default::default()
         }
     }
@@ -164,9 +164,9 @@ impl Look {
             background: Some(Background::Color(bg)),
             border: Border { color: edge, width: 1.0, radius: r.into() },
             shadow: Shadow {
-                color: Color { a: 0.35, ..Color::BLACK },
-                offset: iced::Vector::new(0.0, 6.0),
-                blur_radius: 18.0,
+                color: Color { a: 0.18, ..Color::BLACK },
+                offset: iced::Vector::new(0.0, 3.0),
+                blur_radius: 12.0,
             },
             ..Default::default()
         }
@@ -214,25 +214,24 @@ impl Look {
 
     /// A sidebar entry.
     pub fn nav(&self, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-        let hover = self.hover(self.sidebar, 0.07);
-        let bg = active.then(|| self.hover(self.sidebar, 0.1));
+        let hover = self.hover(self.bg, 0.05);
+        let bg = active.then(|| mix(self.bg, self.accent, 0.14));
         let fg = if active { self.text } else { self.text2 };
-        self.button(bg, fg, Some(if active { self.hover(self.sidebar, 0.12) } else { hover }), Color::TRANSPARENT, self.radius)
+        self.button(bg, fg, Some(if active { mix(self.bg, self.accent, 0.18) } else { hover }), Color::TRANSPARENT, self.radius)
     }
 
     /// An option in a segmented control.
     pub fn segment(&self, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-        let bg = active.then_some(self.accent);
-        let fg = if active { self.accent_fg } else { self.text2 };
-        let hover = if active { self.accent_hover } else { self.hover(self.surface, 0.08) };
+        let bg = active.then(|| mix(self.surface, self.accent, 0.28));
+        let fg = if active { self.text } else { self.text2 };
+        let hover = if active { mix(self.surface, self.accent, 0.34) } else { self.hover(self.surface, 0.08) };
         self.button(bg, fg, Some(hover), Color::TRANSPARENT, (self.radius - 3.0).max(4.0))
     }
 
     /// A selectable card (source, microphone...).
     pub fn tile(&self, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-        let bg = if active { mix(self.surface, self.accent, 0.12) } else { self.surface };
-        let edge = if active { self.accent } else { self.border };
-        self.button(Some(bg), self.text, Some(self.hover(bg, 0.05)), edge, self.radius)
+        let bg = if active { mix(self.surface, self.accent, 0.2) } else { self.surface };
+        self.button(Some(bg), self.text, Some(self.hover(bg, 0.05)), Color::TRANSPARENT, self.radius)
     }
 
     pub fn primary(&self) -> impl Fn(&Theme, button::Status) -> button::Style {
@@ -240,7 +239,7 @@ impl Look {
     }
 
     pub fn secondary(&self) -> impl Fn(&Theme, button::Status) -> button::Style {
-        self.button(Some(self.surface), self.text, Some(self.hover(self.surface, 0.07)), self.border, self.radius)
+        self.button(Some(self.surface), self.text, Some(self.hover(self.surface, 0.07)), Color::TRANSPARENT, self.radius)
     }
 
     pub fn danger(&self) -> impl Fn(&Theme, button::Status) -> button::Style {
@@ -266,7 +265,7 @@ impl Look {
     // ---- text ----
 
     pub fn title<'a>(&self, s: impl text::IntoFragment<'a>) -> Text<'a> {
-        text(s).size(26).color(self.text).font(bold())
+        text(s).size(24).color(self.text).font(semibold())
     }
 
     pub fn heading<'a>(&self, s: impl text::IntoFragment<'a>) -> Text<'a> {

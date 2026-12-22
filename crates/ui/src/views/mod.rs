@@ -118,7 +118,7 @@ pub fn main(app: &App) -> Element<'_, Message> {
         let close = container(action(&l, Some("close"), "", Kind::Ghost, Some(Message::CloseMain)))
             .align_right(Length::Fill)
             .padding(10);
-        row![sidebar(app, compact), stack![content, close].width(Length::Fill).height(Length::Fill)].into()
+        row![sidebar(app, compact), container(iced::widget::space().width(1)).height(Length::Fill).style(move |_: &iced::Theme| container::Style { background: Some(iced::Background::Color(l.border)), ..Default::default() }), stack![content, close].width(Length::Fill).height(Length::Fill)].into()
     });
     let mut layers = vec![container(frame).style(l.window()).width(Length::Fill).height(Length::Fill).into()];
     if let Some(toast) = &app.toast {

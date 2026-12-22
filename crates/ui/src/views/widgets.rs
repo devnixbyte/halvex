@@ -44,7 +44,7 @@ where
         .style(move |theme, status| {
             let mut style = pick_list::default(theme, status);
             style.background = iced::Background::Color(look.surface);
-            style.border = iced::Border { color: look.border, width: 1.0, radius: look.radius.into() };
+            style.border = iced::Border { radius: look.radius.into(), ..Default::default() };
             style.text_color = look.text;
             style.placeholder_color = look.muted;
             style.handle_color = look.text2;
@@ -84,15 +84,10 @@ where
 /// A selectable card with an icon, a title and a line of detail.
 pub fn tile<'a>(l: &Look, icon: &str, title: &str, detail: &str, active: bool, press: Message) -> Element<'a, Message> {
     let tint = if active { l.accent } else { l.text2 };
-    let badge = container(l.icon(icon, 18.0, if active { l.accent_fg } else { tint }))
-        .padding(9)
+    let badge = container(l.icon(icon, 20.0, tint))
+        .padding(4)
         .style({
-            let (bg, radius) = (if active { l.accent } else { l.sidebar }, l.radius);
-            move |_: &iced::Theme| container::Style {
-                background: Some(iced::Background::Color(bg)),
-                border: iced::border::rounded(radius - 2.0),
-                ..Default::default()
-            }
+            move |_: &iced::Theme| container::Style::default()
         });
     button(
         row![

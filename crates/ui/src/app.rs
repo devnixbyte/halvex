@@ -407,6 +407,11 @@ pub fn boot() -> (App, Task<Message>) {
     if !cli.background && cli.command.is_none_or(|c| c == Command::Open) {
         tasks.push(app.open_main());
     }
+    // Debug builds only: save a picture of the main window when no screenshot flow is running.
+    if cfg!(debug_assertions) && std::env::var_os("HALVEX_SNIP_SHOT").is_some() && std::env::var_os("HALVEX_EDIT_FILE").is_none() && cli.command.is_none() && !cli.background {
+        let wait = std::env::var("HALVEX_SNIP_SHOT_AFTER").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
+        tasks.push(Task::perform(tokio::time::sleep(Duration::from_secs(wait)), |()| Message::SnipShot));
+    }
     // Debug builds only: open a picture in the editor window, as the library's Edit button does.
     if let Some(path) = std::env::var_os("HALVEX_EDIT_FILE").filter(|_| cfg!(debug_assertions)) {
         tasks.push(Task::done(Message::EditFile(PathBuf::from(path))));
@@ -856,7 +861,12 @@ impl App {
             }
             Message::SnipShot => {
                 let first = self.snip.as_ref().and_then(|s| s.outputs.first().map(|(n, _)| n.clone()));
-                let id = first.and_then(|n| self.id_of(&Win::Snip(n))).or_else(|| self.id_of(&Win::Pin(0)));
+                let id = first
+                    .and_then(|n| self.id_of(&Win::Snip(n)))
+                    .or_else(|| self.id_of(&Win::Pin(0)))
+                    // The windowed editor, then the main window (debug pictures of the app's own look).
+                    .or_else(|| self.id_of(&Win::Snip(Snip::WINDOW.to_string())))
+                    .or_else(|| self.id_of(&Win::Main));
                 match id {
                     Some(id) => iced::window::screenshot(id).map(Message::SnipShotTaken),
                     None => Task::none(),

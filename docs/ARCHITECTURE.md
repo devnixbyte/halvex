@@ -125,5 +125,5 @@ A thread watches the bus plus a once-a-second health check:
 * Playback opens the file in the default player (`xdg-open`); there is no built-in player.
 * Debug builds only: `HALVEX_OPEN`, `HALVEX_SETTINGS_PAGE`, `HALVEX_VIEW`, `HALVEX_FORCE_PANEL`, `HALVEX_TEST_REGION`, `HALVEX_TEST_CONFIRM`, `HALVEX_PAGE`, `HALVEX_TAB`,
   and for the editor `HALVEX_TEST_IMAGE` (use a PNG instead of the screen), `HALVEX_SNIP_SELECT`, `HALVEX_SNIP_DEMO`,
-  `HALVEX_SNIP_ACTION` (`copy`, `save`, `pin`, `edit`, `text`, `qr`), `HALVEX_SNIP_WAIT`, `HALVEX_SNIP_SHOT` for screenshots, `HALVEX_EDIT_FILE` to open a picture in the editor window, `HALVEX_TRAY_STATE` to show a tray state.
+  `HALVEX_SNIP_ACTION` (`copy`, `save`, `pin`, `edit`, `text`, `qr`), `HALVEX_SNIP_WAIT`, `HALVEX_SNIP_SHOT` for screenshots, `HALVEX_EDIT_FILE` to open a picture in the editor window, `HALVEX_TRAY_STATE` to show a tray state, `HALVEX_SNIP_BAR=x,y` to place the screenshot toolbar.
 * Audio sources that fail mid-recording (for example a Bluetooth headset switching mode) are restarted up to 8 times.

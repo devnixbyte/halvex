@@ -20,8 +20,15 @@ use iced::{
 };
 use std::sync::Arc;
 
-const TOOLBAR_W: f64 = 846.0;
+/// The toolbar as laid out (measured from a rendered one, with a little to spare) and the room kept
+/// around it. The width must not be smaller than the real bar, or its right end leaves the screen.
+const TOOLBAR_W: f64 = 1020.0;
 const TOOLBAR_H: f64 = 52.0;
+const EDGE: f64 = 8.0;
+/// The left end of the toolbar is the handle that drags it.
+const GRIP_W: f64 = 34.0;
+/// The size label sits just above the selection, so a toolbar above it must clear that too.
+const LABEL_GAP: f64 = 38.0;
 
 fn rgb(c: [u8; 3]) -> Color {
     Color::from_rgb8(c[0], c[1], c[2])
@@ -35,6 +42,8 @@ enum Gesture {
     None,
     Select { grab: Grab, start: Option<Rect>, from: Pt },
     Draw { start: Pt, points: Vec<Pt> },
+    /// The toolbar is being dragged; this is where on it the pointer took hold.
+    Bar { dx: f64, dy: f64 },
 }
 
 impl Default for Gesture {
@@ -55,6 +64,14 @@ struct Editor<'a> {
 impl Editor<'_> {
     fn selection(&self) -> Option<Rect> {
         (self.snip.active.as_deref() == Some(self.output)).then_some(self.snip.sel).flatten()
+    }
+
+    /// The toolbar's corner on this monitor, when there is one to show.
+    fn bar_corner(&self, screen: (f64, f64)) -> Option<(f64, f64)> {
+        if self.snip.windowed || self.snip.busy.is_some() {
+            return None;
+        }
+        Some(bar_origin(self.snip, self.selection()?, screen))
     }
 
     fn shape(&self, start: Pt, end: Pt, points: &[Pt]) -> Option<Shape> {
@@ -209,6 +226,17 @@ impl canvas::Program<Message> for Editor<'_> {
                 if self.snip.windowed && self.snip.tool == Tool::Select {
                     return None;
                 }
+                if let Some(origin) = self.bar_corner(size) {
+                    match on_bar(origin, p) {
+                        (_, true) => {
+                            *state = Gesture::Bar { dx: p.0 - origin.0, dy: p.1 - origin.1 };
+                            return Some(canvas::Action::request_redraw().and_capture());
+                        }
+                        // The bar's own padding: not the start of a new selection.
+                        (true, false) => return Some(canvas::Action::request_redraw().and_capture()),
+                        _ => {}
+                    }
+                }
                 let selection = self.selection();
                 let grab = hit(selection, p.0, p.1);
                 let drawing = self.snip.tool != Tool::Select && selection.is_some() && grab == Grab::Move;
@@ -245,6 +273,10 @@ impl canvas::Program<Message> for Editor<'_> {
                         }
                         Some(canvas::Action::request_redraw().and_capture())
                     }
+                    Gesture::Bar { dx, dy } => {
+                        let (x, y) = keep_on_screen((to.0 - *dx, to.1 - *dy), size);
+                        publish(Msg::BarTo(x, y))
+                    }
                     Gesture::None => None,
                 }
             }
@@ -258,6 +290,7 @@ impl canvas::Program<Message> for Editor<'_> {
                     let shape = self.shape(start, end, &points)?;
                     publish(Msg::Commit(shape))
                 }
+                Gesture::Bar { .. } => Some(canvas::Action::request_redraw().and_capture()),
                 Gesture::None => None,
             },
             _ => None,
@@ -331,9 +364,19 @@ impl canvas::Program<Message> for Editor<'_> {
         let z = f64::from(self.zoom);
         match state {
             Gesture::Draw { .. } => mouse::Interaction::Crosshair,
+            Gesture::Bar { .. } => mouse::Interaction::Grabbing,
             Gesture::Select { grab, .. } => interaction(*grab, true),
             Gesture::None => {
                 let Some(p) = cursor.position_in(bounds) else { return mouse::Interaction::Crosshair };
+                let size = (f64::from(bounds.width) / z, f64::from(bounds.height) / z);
+                if let Some(origin) = self.bar_corner(size) {
+                    let here = (f64::from(p.x) / z, f64::from(p.y) / z);
+                    match on_bar(origin, here) {
+                        (_, true) => return mouse::Interaction::Grab,
+                        (true, false) => return mouse::Interaction::Idle,
+                        _ => {}
+                    }
+                }
                 let grab = hit(self.selection(), f64::from(p.x) / z, f64::from(p.y) / z);
                 // Inside the area a drawing tool draws; only the Select tool moves it.
                 if grab == Grab::Move && (self.snip.tool != Tool::Select || self.snip.windowed) {
@@ -374,9 +417,9 @@ fn icon_button_at<'a>(
     press: Option<Message>,
     at: tooltip::Position,
 ) -> Element<'a, Message> {
-    let color = if active { look.accent_fg } else { look.text };
+    let color = if active { look.accent } else { look.text2 };
     let b = button(look.icon(icon, 18.0, color)).padding(8);
-    let b = if active { b.style(look.primary()) } else { b.style(look.ghost()) };
+    let b = if active { b.style(look.segment(true)) } else { b.style(look.ghost()) };
     tip_at(look, b.on_press_maybe(press), label, at)
 }
 
@@ -462,24 +505,57 @@ fn toolbar<'a>(snip: &'a Snip, look: &'a Look) -> Element<'a, Message> {
     ]
     .spacing(2)
     .align_y(Alignment::Center);
-    let bar = row![tools, separator(look), colors, widths, separator(look), history, separator(look), actions]
+    let bar = row![grip(look), tools, separator(look), colors, widths, separator(look), history, separator(look), actions]
         .spacing(10)
         .align_y(Alignment::Center);
-    container(bar).padding([6, 10]).style(look.panel()).into()
+    container(bar).padding([6, 10]).height(TOOLBAR_H as f32 - 6.0).style(look.panel()).into()
 }
 
-/// Where the toolbar goes: below the selection, else above, else inside at the bottom.
+/// Where the toolbar goes by itself: below the selection, else above it, else inside at the bottom.
 fn toolbar_at(sel: Rect, screen: (f64, f64)) -> (f64, f64) {
-    let x = (sel.x + sel.w - TOOLBAR_W).clamp(8.0, (screen.0 - TOOLBAR_W - 8.0).max(8.0));
+    let x = (sel.x + sel.w - TOOLBAR_W).clamp(EDGE, (screen.0 - TOOLBAR_W - EDGE).max(EDGE));
     let below = sel.y + sel.h + 10.0;
-    let y = if below + TOOLBAR_H + 8.0 <= screen.1 {
+    let y = if below + TOOLBAR_H + EDGE <= screen.1 {
         below
-    } else if sel.y - TOOLBAR_H - 10.0 >= 8.0 {
-        sel.y - TOOLBAR_H - 10.0
+    } else if sel.y - TOOLBAR_H - LABEL_GAP >= EDGE {
+        sel.y - TOOLBAR_H - LABEL_GAP
     } else {
-        (sel.y + sel.h - TOOLBAR_H - 10.0).max(8.0)
+        (sel.y + sel.h - TOOLBAR_H - 10.0).max(EDGE)
     };
     (x, y)
+}
+
+/// Keeps a toolbar corner where the whole bar is on the screen.
+fn keep_on_screen((x, y): (f64, f64), screen: (f64, f64)) -> (f64, f64) {
+    (x.clamp(EDGE, (screen.0 - TOOLBAR_W - EDGE).max(EDGE)), y.clamp(EDGE, (screen.1 - TOOLBAR_H - EDGE).max(EDGE)))
+}
+
+/// The toolbar's top-left corner: where the user left it, else beside the selection.
+fn bar_origin(snip: &Snip, sel: Rect, screen: (f64, f64)) -> (f64, f64) {
+    match snip.bar {
+        Some(at) => keep_on_screen(at, screen),
+        None => toolbar_at(sel, screen),
+    }
+}
+
+/// Is `p` on the toolbar, and is it on the handle?
+fn on_bar(origin: (f64, f64), p: Pt) -> (bool, bool) {
+    let inside = p.0 >= origin.0 && p.0 <= origin.0 + TOOLBAR_W && p.1 >= origin.1 && p.1 <= origin.1 + TOOLBAR_H;
+    (inside, inside && p.0 <= origin.0 + GRIP_W)
+}
+
+/// Six dots, the usual sign that a thing can be picked up.
+fn grip<'a>(look: &Look) -> Element<'a, Message> {
+    let color = look.muted;
+    let dot = move || {
+        container(space()).width(3).height(3).style(move |_| container::Style {
+            background: Some(Background::Color(color)),
+            border: Border { radius: 1.5.into(), ..Border::default() },
+            ..container::Style::default()
+        })
+    };
+    let pair = move || row![dot(), dot()].spacing(3);
+    container(column![pair(), pair(), pair()].spacing(3)).center_y(Length::Fill).into()
 }
 
 /// The box for text being typed, placed where it was clicked.
@@ -710,7 +786,7 @@ pub fn editor<'a>(app: &'a App, output: &'a str) -> Element<'a, Message> {
     let active = snip.active.as_deref() == Some(output);
     if let (true, Some(sel)) = (active, snip.sel) {
         layers.extend(text_layer(snip, 1.0));
-        let (x, y) = toolbar_at(sel, screen);
+        let (x, y) = bar_origin(snip, sel, screen);
         layers.push(
             container(column![toolbar(snip, look)])
                 .padding(Padding { top: y as f32, left: x as f32, right: 0.0, bottom: 0.0 })
@@ -744,13 +820,87 @@ mod tests {
     #[test]
     fn toolbar_moves_above_at_the_bottom_edge() {
         let (_, y) = toolbar_at(Rect { x: 100.0, y: 700.0, w: 400.0, h: 380.0 }, SCREEN);
-        assert_eq!(y, 700.0 - TOOLBAR_H - 10.0);
+        assert_eq!(y, 700.0 - TOOLBAR_H - LABEL_GAP);
     }
 
     #[test]
     fn toolbar_goes_inside_for_a_full_screen_selection() {
         let (_, y) = toolbar_at(Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 }, SCREEN);
         assert!(y > 900.0 && y + TOOLBAR_H <= SCREEN.1);
+    }
+
+    #[test]
+    fn the_toolbar_never_leaves_the_screen_wherever_the_selection_is() {
+        for sx in [0.0, 400.0, 1000.0, 1700.0, 1900.0] {
+            for sy in [0.0, 300.0, 700.0, 1000.0, 1075.0] {
+                for (w, h) in [(20.0_f64, 20.0_f64), (400.0, 300.0), (1920.0, 1080.0)] {
+                    let sel = Rect { x: sx, y: sy, w: w.min(1920.0 - sx), h: h.min(1080.0 - sy) };
+                    let (x, y) = toolbar_at(sel, SCREEN);
+                    assert!(x >= EDGE && x + TOOLBAR_W <= SCREEN.0, "x {x} for {sel:?}");
+                    assert!(y >= EDGE && y + TOOLBAR_H <= SCREEN.1, "y {y} for {sel:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_dragged_toolbar_is_kept_inside_the_screen() {
+        assert_eq!(keep_on_screen((-50.0, -20.0), SCREEN), (EDGE, EDGE));
+        let (x, y) = keep_on_screen((5000.0, 5000.0), SCREEN);
+        assert_eq!((x, y), (SCREEN.0 - TOOLBAR_W - EDGE, SCREEN.1 - TOOLBAR_H - EDGE));
+        assert_eq!(keep_on_screen((300.0, 200.0), SCREEN), (300.0, 200.0));
+    }
+
+    #[test]
+    fn only_the_left_end_of_the_toolbar_is_the_handle() {
+        let o = (100.0, 500.0);
+        assert_eq!(on_bar(o, (110.0, 520.0)), (true, true));
+        assert_eq!(on_bar(o, (100.0 + GRIP_W + 5.0, 520.0)), (true, false));
+        assert_eq!(on_bar(o, (99.0, 520.0)), (false, false));
+        assert_eq!(on_bar(o, (110.0, 500.0 + TOOLBAR_H + 1.0)), (false, false));
+    }
+
+    #[test]
+    fn dragging_the_handle_moves_the_toolbar_and_keeps_the_selection() {
+        let mut rig = Rig::new();
+        rig.snip.outputs = vec![("A".into(), (3000.0, 2000.0))];
+        rig.with_selection(Tool::Pen);
+        let before = rig.snip.sel;
+        let (ox, oy) = bar_origin(&rig.snip, before.unwrap(), (3000.0, 2000.0));
+        // Take hold 10 px in from the corner, then move; the corner keeps that distance from the pointer.
+        assert_eq!(rig.press((ox + 10.0) as f32, (oy + 20.0) as f32), None);
+        assert!(matches!(rig.state, Gesture::Bar { .. }));
+        let m = rig.moved(600.0, 400.0);
+        // The test canvas (1000 wide) is narrower than the bar, so across it the bar can only sit at the edge.
+        let want = keep_on_screen((590.0, 380.0), (BOUNDS.width as f64, BOUNDS.height as f64));
+        assert_eq!(want, (EDGE, 380.0));
+        assert_eq!(m, Some(Msg::BarTo(want.0, want.1)));
+        rig.apply(m);
+        assert_eq!(rig.snip.bar, Some(want));
+        assert_eq!(rig.release(600.0, 400.0), None);
+        assert!(matches!(rig.state, Gesture::None));
+        assert_eq!(rig.snip.sel, before);
+        assert!(rig.snip.shapes.is_empty());
+    }
+
+    #[test]
+    fn dragging_the_handle_past_the_edge_stops_at_the_edge() {
+        let mut rig = Rig::new();
+        rig.snip.outputs = vec![("A".into(), (3000.0, 2000.0))];
+        rig.with_selection(Tool::Pen);
+        let (ox, oy) = bar_origin(&rig.snip, rig.snip.sel.unwrap(), (3000.0, 2000.0));
+        rig.press((ox + 10.0) as f32, (oy + 20.0) as f32);
+        assert_eq!(rig.moved(0.0, 0.0), Some(Msg::BarTo(EDGE, EDGE)));
+    }
+
+    #[test]
+    fn pressing_the_toolbar_between_its_buttons_does_not_start_a_selection() {
+        let mut rig = Rig::new();
+        rig.snip.outputs = vec![("A".into(), (3000.0, 2000.0))];
+        rig.with_selection(Tool::Select);
+        let (ox, oy) = bar_origin(&rig.snip, rig.snip.sel.unwrap(), (3000.0, 2000.0));
+        assert_eq!(rig.press((ox + 300.0) as f32, (oy + 2.0) as f32), None);
+        assert!(matches!(rig.state, Gesture::None));
     }
 
     #[test]

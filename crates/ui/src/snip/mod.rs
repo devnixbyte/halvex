@@ -76,6 +76,8 @@ pub enum Msg {
     ZoomOut,
     ZoomFit,
     ZoomActual,
+    /// The toolbar was dragged: its new top-left corner on the screen.
+    BarTo(f64, f64),
     ReadText,
     ReadQr,
     Finished(Result<Finished, String>),
@@ -116,6 +118,8 @@ pub struct Snip {
     /// zoom the last frame was laid out with, so a step starts from what is on screen.
     pub zoom: Option<f32>,
     pub note: Option<String>,
+    /// Where the user dragged the toolbar to (top-left, on the active monitor); `None` keeps it by the selection.
+    pub bar: Option<(f64, f64)>,
     pub shown_zoom: std::cell::Cell<f32>,
     settings: Settings,
     /// For the timing log: when the command arrived, and which stages were already reported.
@@ -145,6 +149,7 @@ impl Snip {
             windowed: false,
             zoom: None,
             note: None,
+            bar: None,
             shown_zoom: std::cell::Cell::new(1.0),
             settings,
             started: std::time::Instant::now(),
@@ -362,6 +367,10 @@ impl Snip {
                 self.zoom = None;
                 none(Task::none())
             }
+            Msg::BarTo(x, y) => {
+                self.bar = Some((x, y));
+                none(Task::none())
+            }
             Msg::ZoomActual => {
                 self.zoom = Some(1.0);
                 none(Task::none())
@@ -494,6 +503,13 @@ pub fn debug_script(first_output: &str) -> Vec<(u64, Msg)> {
         if n.len() == 4 {
             area = Rect { x: n[0], y: n[1], w: n[2], h: n[3] };
             script.push((0, Msg::Select(first_output.to_string(), Some(area))));
+        }
+    }
+    // `HALVEX_SNIP_BAR=x,y` puts the toolbar where a drag would have left it.
+    if let Ok(v) = std::env::var("HALVEX_SNIP_BAR") {
+        let n: Vec<f64> = v.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+        if n.len() == 2 {
+            script.push((0, Msg::BarTo(n[0], n[1])));
         }
     }
     if std::env::var_os("HALVEX_SNIP_DEMO").is_some() && area.w > 0.0 {

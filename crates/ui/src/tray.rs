@@ -76,6 +76,26 @@ fn icons(state: State) -> Vec<ksni::Icon> {
 
 pub struct Tray {
     pub state: State,
+    /// Whole seconds recorded so far, not counting time paused.
+    pub seconds: u64,
+}
+
+/// `1:02:03` from an hour on, otherwise `02:03`.
+pub fn clock(seconds: u64) -> String {
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m:02}:{s:02}") }
+}
+
+impl Tray {
+    /// The state in words, with the time once a recording exists.
+    fn status_line(&self) -> String {
+        match self.state {
+            State::Recording | State::Paused | State::Saving => {
+                format!("{}  {}", self.state.describe(), clock(self.seconds))
+            }
+            _ => self.state.describe().into(),
+        }
+    }
 }
 
 impl ksni::Tray for Tray {
@@ -97,7 +117,7 @@ impl ksni::Tray for Tray {
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {
-        ksni::ToolTip { title: "Halvex".into(), description: self.state.describe().into(), ..Default::default() }
+        ksni::ToolTip { title: "Halvex".into(), description: self.status_line(), ..Default::default() }
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
@@ -114,7 +134,13 @@ impl ksni::Tray for Tray {
                 ..Default::default()
             })
         };
-        vec![
+        let mut items = Vec::new();
+        if matches!(self.state, State::Recording | State::Paused | State::Saving) {
+            // A line that only shows the time; it is greyed out because it does nothing.
+            items.push(item(&self.status_line(), Command::Open, false));
+            items.push(ksni::MenuItem::Separator);
+        }
+        items.extend([
             match self.state {
                 State::Idle => item("Start recording", Command::Toggle, true),
                 State::Preparing => item("Cancel", Command::Toggle, true),
@@ -129,14 +155,15 @@ impl ksni::Tray for Tray {
             ksni::MenuItem::Separator,
             item("Open Halvex", Command::Open, true),
             item("Quit", Command::Quit, true),
-        ]
+        ]);
+        items
     }
 }
 
 pub type Handle = ksni::blocking::Handle<Tray>;
 
 pub fn spawn() -> Option<Handle> {
-    Tray { state: State::Idle }
+    Tray { state: State::Idle, seconds: 0 }
         .spawn()
         .map_err(|e| tracing::warn!("no tray icon: {e}"))
         .ok()
@@ -187,8 +214,17 @@ mod tests {
     #[test]
     fn the_menu_and_tooltip_follow_the_state() {
         use ksni::Tray as _;
-        let t = Tray { state: State::Paused };
-        assert_eq!(t.tool_tip().description, "Recording paused");
+        let t = Tray { state: State::Paused, seconds: 3725 };
+        assert_eq!(t.tool_tip().description, "Recording paused  1:02:05");
+        assert_eq!(clock(7), "00:07");
+        assert_eq!(clock(754), "12:34");
+        let labels: Vec<String> = t.menu().into_iter().filter_map(|m| match m {
+            ksni::MenuItem::Standard(s) => Some(s.label),
+            _ => None,
+        }).collect();
+        assert_eq!(labels[0], "Recording paused  1:02:05");
+        assert!(labels.contains(&"Resume".to_string()));
+        assert!(!Tray { state: State::Idle, seconds: 9 }.status_line().contains(':'));
         assert!(t.icon_name().is_empty());
         assert!(!t.icon_pixmap().is_empty());
     }

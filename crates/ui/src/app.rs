@@ -617,7 +617,11 @@ impl App {
                 Some("saving") => tray::State::Saving,
                 _ => state,
             };
-            tray.update(move |t: &mut tray::Tray| t.state = state);
+            let seconds = elapsed as u64 / 1000;
+            tray.update(move |t: &mut tray::Tray| {
+                t.state = state;
+                t.seconds = seconds;
+            });
         }
     }
 

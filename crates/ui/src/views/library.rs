@@ -20,6 +20,17 @@ fn lib(m: Msg) -> Message {
     Message::Library(m)
 }
 
+/// `text` cut short with an ellipsis so it fits in `width` pixels at font size `size`. The width of a letter is
+/// estimated from the size (a little generously), so the result never runs past the edge.
+fn ellipsize(text: &str, width: f32, size: f32) -> String {
+    let fits = ((width / (size * 0.58)).floor() as usize).max(4);
+    if text.chars().count() <= fits {
+        return text.to_string();
+    }
+    let kept: String = text.chars().take(fits - 1).collect();
+    format!("{}…", kept.trim_end())
+}
+
 fn name_of(path: &std::path::Path) -> String {
     path.file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
 }
@@ -73,6 +84,15 @@ fn subtitle(item: &Item) -> String {
     }
 }
 
+/// The line under a recording's name in the grid: size and date, with the picture size too when the card is wide enough.
+fn card_details(item: &Item, width: f32) -> String {
+    if width >= 300.0 {
+        subtitle(item)
+    } else {
+        format!("{} · {}", format_size(item.entry.size), format_date(item.entry.modified))
+    }
+}
+
 fn tabs(app: &App) -> Element<'static, Message> {
     let options = [(Tab::Videos, "Recordings"), (Tab::Screenshots, "Screenshots")];
     row![segmented(&app.look, &options, &app.library.tab, |t| lib(Msg::Tab(t)))].into()
@@ -86,15 +106,19 @@ fn shot_card<'a>(app: &App, shot: &Shot, width: f32) -> Element<'a, Message> {
         None => container(l.icon("image", 22.0, l.muted)).center(Length::Fill).width(width - 2.0).height(height).style(l.thumb()).into(),
     };
     let small = |icon: &str, press: Message| button(l.icon(icon, 15.0, l.text2)).padding(7).style(l.ghost()).on_press(press);
-    let name = name_of(&shot.path);
-    let when = format!("{} · {}", format_size(shot.size), format_date(shot.modified));
+    // The text is inset by the card's padding on both sides; the buttons get a line of their own below it, so
+    // a long name can never run under them whatever the card's width.
+    let inner = width - 20.0;
+    let name = ellipsize(&name_of(&shot.path), inner, l.fs(14.0));
+    let when = ellipsize(&format!("{} · {}", format_size(shot.size), format_date(shot.modified)), inner, l.fs(12.0));
     container(
         column![
             button(picture).padding(0).style(l.tile(false)).on_press(lib(Msg::Play(shot.path.clone()))),
+            column![l.body(name).font(crate::style::semibold()).wrapping(text::Wrapping::None), l.caption(when).wrapping(text::Wrapping::None)]
+                .spacing(2)
+                .padding(iced::Padding { top: 8.0, right: 10.0, bottom: 0.0, left: 10.0 }),
             row![
-                column![l.body(name).font(crate::style::semibold()).wrapping(text::Wrapping::None), l.caption(when).wrapping(text::Wrapping::None)]
-                    .spacing(2)
-                    .width(Length::Fill),
+                space().width(Length::Fill),
                 small("pencil", Message::EditFile(shot.path.clone())),
                 small("copy", lib(Msg::ShotCopy(shot.path.clone()))),
                 small("folder", lib(Msg::Reveal(shot.path.clone()))),
@@ -102,7 +126,7 @@ fn shot_card<'a>(app: &App, shot: &Shot, width: f32) -> Element<'a, Message> {
             ]
             .spacing(2)
             .align_y(Alignment::Center)
-            .padding([6, 8]),
+            .padding(iced::Padding { top: 2.0, right: 6.0, bottom: 6.0, left: 6.0 }),
         ]
         .clip(true),
     )
@@ -255,9 +279,12 @@ pub fn view(app: &App, compact: bool) -> Element<'_, Message> {
                         button(
                             column![
                                 thumbnail(app, item, width - 2.0, height),
-                                column![l.body(name_of(&path)).font(crate::style::semibold()).wrapping(text::Wrapping::None), l.caption(subtitle(item)).wrapping(text::Wrapping::None)]
-                                    .spacing(2)
-                                    .padding([8, 10]),
+                                column![
+                                    l.body(ellipsize(&name_of(&path), width - 24.0, l.fs(14.0))).font(crate::style::semibold()).wrapping(text::Wrapping::None),
+                                    l.caption(ellipsize(&card_details(item, width), width - 24.0, l.fs(12.0))).wrapping(text::Wrapping::None)
+                                ]
+                                .spacing(2)
+                                .padding([8, 10]),
                             ]
                             .clip(true),
                         )
@@ -552,4 +579,22 @@ fn editing<'a>(app: &'a App, item: &Item, path: &PathBuf) -> Element<'a, Message
         .push(section(&l, "Smaller copy or other format", copy))
         .push(section(&l, "Share", share));
     panel.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ellipsize;
+
+    #[test]
+    fn short_text_is_kept_and_long_text_gets_an_ellipsis_that_fits() {
+        assert_eq!(ellipsize("Screenshot", 240.0, 14.0), "Screenshot");
+        let long = "Screenshot 2026-12-23 02-18-33 of the quarterly report";
+        let cut = ellipsize(long, 150.0, 14.0);
+        assert!(cut.ends_with('…') && cut.chars().count() < long.chars().count());
+        // About 0.58 of the size per letter: it fits in the width it was cut for.
+        assert!(cut.chars().count() as f32 * 14.0 * 0.58 <= 150.0 + 14.0);
+        // Never shorter than a few letters, and safe with other alphabets.
+        assert!(ellipsize(long, 1.0, 14.0).chars().count() >= 4);
+        assert_eq!(ellipsize("日本語のとても長いファイル名です", 80.0, 14.0).chars().last(), Some('…'));
+    }
 }

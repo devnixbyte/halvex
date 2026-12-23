@@ -40,13 +40,19 @@ Desktop Portal, and encoding is done by GStreamer.
   that was cut short by a crash.
 - **Out of the picture**: the control panel (optional) is placed where the video cannot contain it, outside a recorded
   region, on a second monitor, or while you record a window. Nothing about Halvex is in your recording unless you ask.
-- **A tray icon that tells you what is going on**: a pulsing dot while recording, the countdown number, the elapsed time
+- **A tray icon that tells you what is going on**: a steady red dot in the same corner-bracket frame as the other states while recording (nothing blinks), the countdown number, the elapsed time
   in its menu.
 
 ### Screenshots
 
-- Press `Mod+Shift+S`: the screen freezes, you drag an area and **mark it up** with a pen, arrow, rectangle, ellipse,
-  highlighter, text or mosaic, with undo and redo.
+- Press `Mod+Shift+S`: the screen freezes, you drag an area and **mark it up**. The tools match the ones in KDE's
+  Spectacle and a few more, kept in groups so the toolbar stays short (press a group's button again to open the rest):
+  **pen** and **marker pen**; **line**, **arrow** and **double arrow**; **rectangle**, **ellipse**, and see-through
+  **highlight box** and **highlight oval**; **numbers** that count up by themselves, with a pointer or an arrow;
+  **text**, with a pointer or an arrow; **hide** with a mosaic or a smooth blur; and **stickers** (check, cross, warning,
+  question, star).
+- **Select and move** markup after drawing it (the Move tool, key `V`): drag it, copy it with `Ctrl+D`, remove it with
+  Delete. Every change, including moving, copying and deleting, can be undone and redone.
 - **Copy** it, **save** it, **pin** it above your windows, open it in an editing window of its own (the markup stays
   editable), or copy the **text** (OCR) or **QR code** inside it.
 - The toolbar can be dragged anywhere and always stays on screen.

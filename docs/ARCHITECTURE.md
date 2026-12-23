@@ -86,6 +86,17 @@ A thread watches the bus plus a once-a-second health check:
 * If the hardware encoder fails and the error names it, the recording restarts once with the software
   encoder and the user is told.
 
+## The screenshot editor's markup
+
+* `snip/shape.rs` holds every kind of markup (`Kind`), the tools and their groups, and turns a shape into drawing
+  instructions (`Prim`: lines, fills, polygons, discs, text, mosaic, blur). The on-screen canvas and the saved picture both
+  draw from the same instructions, so they agree. A shape also knows its bounds and whether a point is on it (for the Move
+  tool).
+* Undo and redo keep whole earlier lists of shapes, so moving, copying and deleting undo like drawing does.
+* The smooth blur is done when the picture is saved (a Gaussian); on screen a fine mosaic stands in for it, which hides
+  at least as much. Text is centred by the measured height of a capital, not by the font size.
+* `HALVEX_SNIP_DEMO=2` adds one of each kind, `HALVEX_SNIP_TOOL=<tool>` and `HALVEX_SNIP_OPEN` choose a tool and open its group.
+
 ## Library, editing and tidying
 
 * `media.rs` plans and runs the `ffmpeg` jobs (trim, GIF, compress, convert) with progress and cancel; output goes to
@@ -151,5 +162,5 @@ A thread watches the bus plus a once-a-second health check:
 * Playback opens the file in the default player (`xdg-open`); there is no built-in player.
 * Debug builds only: `HALVEX_OPEN`, `HALVEX_SETTINGS_PAGE`, `HALVEX_VIEW`, `HALVEX_FORCE_PANEL`, `HALVEX_TEST_REGION`, `HALVEX_TEST_CONFIRM`, `HALVEX_PAGE`, `HALVEX_TAB`,
   and for the editor `HALVEX_TEST_IMAGE` (use a PNG instead of the screen), `HALVEX_SNIP_SELECT`, `HALVEX_SNIP_DEMO`,
-  `HALVEX_SNIP_ACTION` (`copy`, `save`, `pin`, `edit`, `text`, `qr`), `HALVEX_SNIP_WAIT`, `HALVEX_SNIP_SHOT` for screenshots, `HALVEX_EDIT_FILE` to open a picture in the editor window, `HALVEX_TRAY_STATE` to show a tray state, `HALVEX_SNIP_BAR=x,y` to place the screenshot toolbar, `HALVEX_WINDOW_OP=minimize|maximize` to do a window action after 3 s, `HALVEX_NO_KEYS` to keep a test copy from registering KDE shortcuts, `HALVEX_AUDIO_TEST=mic|system` with `HALVEX_AUDIO_TONE=<hertz>` to start the audio test on a synthetic tone.
+  `HALVEX_SNIP_TOOL=<tool>` with `HALVEX_SNIP_OPEN` to choose a tool and open its group, `HALVEX_SNIP_ACTION` (`copy`, `save`, `pin`, `edit`, `text`, `qr`), `HALVEX_SNIP_WAIT`, `HALVEX_SNIP_SHOT` for screenshots, `HALVEX_EDIT_FILE` to open a picture in the editor window, `HALVEX_TRAY_STATE` to show a tray state, `HALVEX_SNIP_BAR=x,y` to place the screenshot toolbar, `HALVEX_WINDOW_OP=minimize|maximize` to do a window action after 3 s, `HALVEX_NO_KEYS` to keep a test copy from registering KDE shortcuts, `HALVEX_AUDIO_TEST=mic|system` with `HALVEX_AUDIO_TONE=<hertz>` to start the audio test on a synthetic tone.
 * Audio sources that fail mid-recording (for example a Bluetooth headset switching mode) are restarted up to 8 times.

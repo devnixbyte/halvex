@@ -89,6 +89,8 @@ fn main() -> ExitCode {
         .style(|app, _| iced::theme::Style { background_color: iced::Color::TRANSPARENT, text_color: app.look.text })
         .settings(Settings {
             id: Some(halvex_core::niri::APP_ID.into()),
+            // Smooth edges on lines, arrows and curves (the canvas draws them as geometry, which is jagged without it).
+            antialiasing: true,
             layer_settings: LayerShellSettings { start_mode: StartMode::Background, ..Default::default() },
             ..Default::default()
         })

@@ -2,7 +2,7 @@
 
 use super::{
     render::{text_outline, Frame, Seg},
-    shape::{prims, rect_between, thin, Kind, Prim, Pt, Shape, Tool, MOSAIC_CELL},
+    shape::{prims, rect_between, thin, Gesture as How, Group, Kind, Prim, Pt, Shape, Sticker, Tool, MOSAIC_CELL},
     Msg, Snip, COLORS, WIDTHS,
 };
 use crate::{
@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 /// The toolbar as laid out (measured from a rendered one, with a little to spare) and the room kept
 /// around it. The width must not be smaller than the real bar, or its right end leaves the screen.
-const TOOLBAR_W: f64 = 1020.0;
+const TOOLBAR_W: f64 = 1064.0;
 const TOOLBAR_H: f64 = 52.0;
 const EDGE: f64 = 8.0;
 /// The left end of the toolbar is the handle that drags it.
@@ -42,6 +42,8 @@ enum Gesture {
     None,
     Select { grab: Grab, start: Option<Rect>, from: Pt },
     Draw { start: Pt, points: Vec<Pt> },
+    /// Markup is being moved; `start` is where the pointer took hold.
+    Move { start: Pt },
     /// The toolbar is being dragged; this is where on it the pointer took hold.
     Bar { dx: f64, dy: f64 },
 }
@@ -78,14 +80,30 @@ impl Editor<'_> {
         let s = self.snip;
         let rect = rect_between(start, end);
         let big = rect.w >= 3.0 && rect.h >= 3.0;
+        let long = rect.w.hypot(rect.h) >= 6.0;
+        let n = s.next_number();
         let kind = match s.tool {
             Tool::Pen => Kind::Pen(points.to_vec()),
-            Tool::Arrow => (rect.w.hypot(rect.h) >= 6.0).then_some(Kind::Arrow(start, end))?,
+            Tool::MarkerPen => Kind::MarkerPen(points.to_vec()),
+            Tool::Line => long.then_some(Kind::Line(start, end))?,
+            Tool::Arrow => long.then_some(Kind::Arrow(start, end))?,
+            Tool::DoubleArrow => long.then_some(Kind::DoubleArrow(start, end))?,
             Tool::Rect => big.then_some(Kind::Rect(rect))?,
             Tool::Ellipse => big.then_some(Kind::Ellipse(rect))?,
             Tool::Highlight => big.then_some(Kind::Highlight(rect))?,
+            Tool::MarkerEllipse => big.then_some(Kind::MarkerEllipse(rect))?,
             Tool::Blur => big.then_some(Kind::Blur(rect))?,
-            Tool::Select | Tool::Text => return None,
+            Tool::GaussBlur => big.then_some(Kind::GaussBlur(rect))?,
+            // A click places the number; dragging from it points somewhere (the tip is the drag's start).
+            Tool::Number => Kind::Number { at: start, n },
+            Tool::NumberPointer => if long { Kind::NumberPointer { at: end, tip: start, n } } else { Kind::Number { at: start, n } },
+            Tool::NumberArrow => if long { Kind::NumberArrow { at: start, to: end, n } } else { Kind::Number { at: start, n } },
+            Tool::Check => Kind::Sticker { at: start, which: Sticker::Check },
+            Tool::Cross => Kind::Sticker { at: start, which: Sticker::Cross },
+            Tool::Warning => Kind::Sticker { at: start, which: Sticker::Warning },
+            Tool::Question => Kind::Sticker { at: start, which: Sticker::Question },
+            Tool::Star => Kind::Sticker { at: start, which: Sticker::Star },
+            Tool::Select | Tool::Pick | Tool::Text | Tool::TextPointer | Tool::TextArrow => return None,
         };
         Some(Shape { kind, color: s.color, width: s.width })
     }
@@ -125,8 +143,30 @@ impl Editor<'_> {
                         rgba(color),
                     );
                 }
-                Prim::Mosaic { rect } => self.mosaic(canvas, rect),
-                Prim::Text { at, text, size, color } => self.text(canvas, (at.0 * z, at.1 * z), &text, size * z, rgba(color)),
+                Prim::Mosaic { rect } => self.mosaic(canvas, rect, MOSAIC_CELL),
+                // The smooth blur is done when the picture is saved; on screen a fine mosaic stands for it.
+                Prim::Blur { rect } => self.mosaic(canvas, rect, 3.0),
+                Prim::Poly { points, color } => {
+                    let path = Path::new(|b| {
+                        for (i, p) in points.iter().enumerate() {
+                            let at = Point::new((p.0 * z) as f32, (p.1 * z) as f32);
+                            if i == 0 {
+                                b.move_to(at);
+                            } else {
+                                b.line_to(at);
+                            }
+                        }
+                        b.close();
+                    });
+                    canvas.fill(&path, rgba(color));
+                }
+                Prim::Disc { center, radius, color } => {
+                    canvas.fill(&Path::circle(Point::new((center.0 * z) as f32, (center.1 * z) as f32), (radius * z) as f32), rgba(color));
+                }
+                Prim::Text { at, text, size, color, center } => {
+                    let origin = super::render::text_origin(at, &text, size, center);
+                    self.text(canvas, (origin.0 * z, origin.1 * z), &text, size * z, rgba(color));
+                }
             }
         }
     }
@@ -160,17 +200,17 @@ impl Editor<'_> {
     }
 
     /// Blocks of the average colour of the frozen pixels underneath.
-    fn mosaic(&self, canvas: &mut Canvas, rect: Rect) {
+    fn mosaic(&self, canvas: &mut Canvas, rect: Rect, cell: f64) {
         let Some(frame) = &self.frame else { return };
         let z = f64::from(self.zoom);
         let k = frame.scale();
         let (fw, fh) = (i64::from(frame.width), i64::from(frame.height));
         let mut y = rect.y;
         while y < rect.y + rect.h {
-            let ch = MOSAIC_CELL.min(rect.y + rect.h - y);
+            let ch = cell.min(rect.y + rect.h - y);
             let mut x = rect.x;
             while x < rect.x + rect.w {
-                let cw = MOSAIC_CELL.min(rect.x + rect.w - x);
+                let cw = cell.min(rect.x + rect.w - x);
                 let (px0, py0) = (((x * k) as i64).clamp(0, fw - 1), ((y * k) as i64).clamp(0, fh - 1));
                 let (px1, py1) = ((((x + cw) * k) as i64).clamp(px0 + 1, fw), (((y + ch) * k) as i64).clamp(py0 + 1, fh));
                 let mut sum = [0u64; 3];
@@ -194,9 +234,9 @@ impl Editor<'_> {
                         rgb(c),
                     );
                 }
-                x += MOSAIC_CELL;
+                x += cell;
             }
-            y += MOSAIC_CELL;
+            y += cell;
         }
     }
 }
@@ -239,9 +279,20 @@ impl canvas::Program<Message> for Editor<'_> {
                 }
                 let selection = self.selection();
                 let grab = hit(selection, p.0, p.1);
-                let drawing = self.snip.tool != Tool::Select && selection.is_some() && grab == Grab::Move;
+                let tool = self.snip.tool;
+                let drawing = !matches!(tool.gesture(), How::None) && selection.is_some() && grab == Grab::Move;
+                if tool == Tool::Pick && selection.is_some() && grab == Grab::Move {
+                    // The topmost markup under the pointer is the one chosen; none under it clears the choice.
+                    return match self.snip.shapes.iter().rposition(|s| s.hit(p)) {
+                        Some(i) => {
+                            *state = Gesture::Move { start: p };
+                            publish(Msg::MoveBegin(i))
+                        }
+                        None => publish(Msg::Pick(None)),
+                    };
+                }
                 if drawing {
-                    if self.snip.tool == Tool::Text {
+                    if tool == Tool::Text {
                         return publish(Msg::TextAt(p));
                     }
                     *state = Gesture::Draw { start: p, points: vec![p] };
@@ -277,6 +328,7 @@ impl canvas::Program<Message> for Editor<'_> {
                         let (x, y) = keep_on_screen((to.0 - *dx, to.1 - *dy), size);
                         publish(Msg::BarTo(x, y))
                     }
+                    Gesture::Move { start } => publish(Msg::MoveBy(to.0 - start.0, to.1 - start.1)),
                     Gesture::None => None,
                 }
             }
@@ -287,9 +339,19 @@ impl canvas::Program<Message> for Editor<'_> {
                 }
                 Gesture::Draw { start, points } => {
                     let end = points.last().copied().unwrap_or(start);
+                    if self.snip.tool.gesture() == How::Callout {
+                        // Dragging points the text at something; a plain click is just text.
+                        let arrow = self.snip.tool == Tool::TextArrow;
+                        return if (end.0 - start.0).hypot(end.1 - start.1) >= 10.0 {
+                            publish(Msg::CalloutAt(start, end, arrow))
+                        } else {
+                            publish(Msg::TextAt(start))
+                        };
+                    }
                     let shape = self.shape(start, end, &points)?;
                     publish(Msg::Commit(shape))
                 }
+                Gesture::Move { .. } => publish(Msg::MoveEnd),
                 Gesture::Bar { .. } => Some(canvas::Action::request_redraw().and_capture()),
                 Gesture::None => None,
             },
@@ -304,6 +366,18 @@ impl canvas::Program<Message> for Editor<'_> {
         if active {
             for shape in &self.snip.shapes {
                 self.draw_shape(&mut canvas, shape);
+            }
+            // The markup chosen with the Pick tool gets a dashed frame.
+            if let Some(b) = self.snip.picked.and_then(|i| self.snip.shapes.get(i)).and_then(Shape::bounds) {
+                let z = f64::from(self.zoom);
+                let frame = Path::rectangle(
+                    Point::new(((b.x - 4.0) * z) as f32, ((b.y - 4.0) * z) as f32),
+                    Size::new(((b.w + 8.0) * z) as f32, ((b.h + 8.0) * z) as f32),
+                );
+                canvas.stroke(
+                    &frame,
+                    Stroke { line_dash: canvas::LineDash { segments: &[6.0, 4.0], offset: 0 }, ..Stroke::default().with_width(1.5).with_color(self.look.accent) },
+                );
             }
             if let Gesture::Draw { start, points } = state {
                 let end = points.last().copied().unwrap_or(*start);
@@ -364,7 +438,7 @@ impl canvas::Program<Message> for Editor<'_> {
         let z = f64::from(self.zoom);
         match state {
             Gesture::Draw { .. } => mouse::Interaction::Crosshair,
-            Gesture::Bar { .. } => mouse::Interaction::Grabbing,
+            Gesture::Bar { .. } | Gesture::Move { .. } => mouse::Interaction::Grabbing,
             Gesture::Select { grab, .. } => interaction(*grab, true),
             Gesture::None => {
                 let Some(p) = cursor.position_in(bounds) else { return mouse::Interaction::Crosshair };
@@ -378,6 +452,11 @@ impl canvas::Program<Message> for Editor<'_> {
                     }
                 }
                 let grab = hit(self.selection(), f64::from(p.x) / z, f64::from(p.y) / z);
+                // Over markup, the Pick tool shows an open hand.
+                if self.snip.tool == Tool::Pick && grab == Grab::Move {
+                    let at = (f64::from(p.x) / z, f64::from(p.y) / z);
+                    return if self.snip.shapes.iter().any(|s| s.hit(at)) { mouse::Interaction::Grab } else { mouse::Interaction::None };
+                }
                 // Inside the area a drawing tool draws; only the Select tool moves it.
                 if grab == Grab::Move && (self.snip.tool != Tool::Select || self.snip.windowed) {
                     return mouse::Interaction::Crosshair;
@@ -477,8 +556,8 @@ fn toolbar<'a>(snip: &'a Snip, look: &'a Look) -> Element<'a, Message> {
     }
     let s = |m: Msg| Some(Message::Snip(m));
     let mut tools = row![].spacing(2).align_y(Alignment::Center);
-    for t in Tool::ALL {
-        tools = tools.push(icon_button(look, t.icon(), t.label(), snip.tool == t, s(Msg::Tool(t))));
+    for group in Group::ALL {
+        tools = tools.push(group_button(look, snip, group, tooltip::Position::Top));
     }
     let mut colors = row![].spacing(0).align_y(Alignment::Center);
     for c in COLORS {
@@ -615,11 +694,56 @@ fn small_button<'a>(look: &Look, label: &'a str, press: Msg) -> Element<'a, Mess
 /// Tools down the left edge.
 fn rail<'a>(snip: &'a Snip, look: &Look) -> Element<'a, Message> {
     let mut tools = column![].spacing(4).align_x(Alignment::Center);
-    for t in Tool::ALL.into_iter().filter(|t| *t != Tool::Select) {
-        let press = Some(Message::Snip(Msg::Tool(t)));
-        tools = tools.push(icon_button_at(look, t.icon(), t.label(), snip.tool == t, press, tooltip::Position::Right));
+    // There is no area to adjust in a window of its own.
+    for group in Group::ALL.into_iter().filter(|g| *g != Group::Area) {
+        tools = tools.push(group_button(look, snip, group, tooltip::Position::Right));
+        if snip.open_group == Some(group) {
+            // The rest of the group, right under its button.
+            let mut more = column![].spacing(2).align_x(Alignment::Center);
+            for t in group.tools() {
+                let press = Some(Message::Snip(Msg::Tool(*t)));
+                more = more.push(icon_button_at(look, t.icon(), t.label(), snip.tool == *t, press, tooltip::Position::Right));
+            }
+            tools = tools.push(container(more).padding(3).style(look.panel_soft()));
+        }
     }
+    let tools = iced::widget::scrollable(tools).height(Length::Fill);
     container(tools).padding([12, 8]).height(Length::Fill).style(flat(look)).into()
+}
+
+/// One button for a group of tools: it shows the tool used last in the group, a small arrow when there is more,
+/// and a second press opens the rest.
+fn group_button<'a>(look: &Look, snip: &Snip, group: Group, at: tooltip::Position) -> Element<'a, Message> {
+    let active = snip.tool.group() == group;
+    let tool = if active { snip.tool } else { snip.tool_of(group) };
+    let color = if active { look.accent } else { look.text2 };
+    let glyph: Element<'a, Message> = look.icon(tool.icon(), 18.0, color).into();
+    let content: Element<'a, Message> = if group.tools().len() > 1 {
+        stack![glyph, container(look.icon("chevron-down", 7.0, look.muted)).align_right(Length::Fill).align_bottom(Length::Fill)]
+            .width(18)
+            .height(18)
+            .into()
+    } else {
+        glyph
+    };
+    let b = button(content).padding(8);
+    let b = if active { b.style(look.segment(true)) } else { b.style(look.ghost()) };
+    tip_at(look, b.on_press(Message::Snip(Msg::Group(group))), tool.label(), at)
+}
+
+/// The tools of the open group, as a small panel under (or over) the toolbar.
+fn flyout<'a>(snip: &'a Snip, look: &Look, group: Group) -> Element<'a, Message> {
+    let mut tools = row![].spacing(2).align_y(Alignment::Center);
+    for t in group.tools() {
+        let press = Some(Message::Snip(Msg::Tool(*t)));
+        tools = tools.push(icon_button(look, t.icon(), t.label(), snip.tool == *t, press));
+    }
+    container(tools).padding(5).style(look.panel()).into()
+}
+
+/// Width of the flyout for `group`, as `flyout` lays it out.
+fn flyout_size(group: Group) -> (f64, f64) {
+    (group.tools().len() as f64 * 36.0 + 10.0, 44.0)
 }
 
 /// The panel on the right: what the current tool will draw with.
@@ -796,6 +920,7 @@ pub fn editor<'a>(app: &'a App, output: &'a str) -> Element<'a, Message> {
     if let (true, Some(sel)) = (active, snip.sel) {
         layers.extend(text_layer(snip, 1.0));
         let (x, y) = bar_origin(snip, sel, screen);
+        let open = snip.open_group.filter(|_| snip.busy.is_none());
         layers.push(
             container(column![toolbar(snip, look)])
                 .padding(Padding { top: y as f32, left: x as f32, right: 0.0, bottom: 0.0 })
@@ -803,6 +928,21 @@ pub fn editor<'a>(app: &'a App, output: &'a str) -> Element<'a, Message> {
                 .height(Length::Fill)
                 .into(),
         );
+        if let Some(group) = open {
+            let index = Group::ALL.iter().position(|g| *g == group).unwrap_or(0) as f64;
+            let (fw, fh) = flyout_size(group);
+            // Under the group's button, or over the bar when there is no room below.
+            let fx = (x + 34.0 + index * 36.0 - 6.0).clamp(EDGE, (screen.0 - fw - EDGE).max(EDGE));
+            let below = y + TOOLBAR_H + 6.0;
+            let fy = if below + fh + EDGE <= screen.1 { below } else { (y - fh - 6.0).max(EDGE) };
+            layers.push(
+                container(flyout(snip, look, group))
+                    .padding(Padding { top: fy as f32, left: fx as f32, right: 0.0, bottom: 0.0 })
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into(),
+            );
+        }
     } else if snip.sel.is_none() && snip.active.is_none() && output == snip.outputs.first().map_or("", |(n, _)| n.as_str()) {
         let hint = container(text("Drag to select an area · Ctrl+A for the whole screen · Esc to cancel").size(14))
             .padding([10, 16])
@@ -867,6 +1007,86 @@ mod tests {
         assert_eq!(on_bar(o, (100.0 + GRIP_W + 5.0, 520.0)), (true, false));
         assert_eq!(on_bar(o, (99.0, 520.0)), (false, false));
         assert_eq!(on_bar(o, (110.0, 500.0 + TOOLBAR_H + 1.0)), (false, false));
+    }
+
+    /// Draws with the tool from `from` to `to` and returns what was published on letting go.
+    fn drag_with(tool: Tool, from: (f32, f32), to: (f32, f32)) -> Option<Msg> {
+        let mut rig = Rig::new();
+        rig.with_selection(tool);
+        assert_eq!(rig.press(from.0, from.1), None);
+        rig.moved(to.0, to.1);
+        rig.release(to.0, to.1)
+    }
+
+    fn committed(m: Option<Msg>) -> Kind {
+        match m {
+            Some(Msg::Commit(shape)) => shape.kind,
+            other => panic!("expected a shape, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn each_new_tool_makes_its_shape_from_a_drag_or_a_click() {
+        let (a, b) = ((150.0, 150.0), (300.0, 250.0));
+        assert!(matches!(committed(drag_with(Tool::Line, a, b)), Kind::Line(s, e) if s == (150.0, 150.0) && e == (300.0, 250.0)));
+        assert!(matches!(committed(drag_with(Tool::DoubleArrow, a, b)), Kind::DoubleArrow(..)));
+        assert!(matches!(committed(drag_with(Tool::MarkerPen, a, b)), Kind::MarkerPen(p) if p.len() >= 2));
+        assert!(matches!(committed(drag_with(Tool::MarkerEllipse, a, b)), Kind::MarkerEllipse(r) if r.w == 150.0 && r.h == 100.0));
+        assert!(matches!(committed(drag_with(Tool::GaussBlur, a, b)), Kind::GaussBlur(_)));
+        // A click places a number, or a sticker, right there.
+        assert!(matches!(committed(drag_with(Tool::Number, a, a)), Kind::Number { at, n: 1 } if at == (150.0, 150.0)));
+        assert!(matches!(committed(drag_with(Tool::Star, a, a)), Kind::Sticker { which: Sticker::Star, .. }));
+        assert!(matches!(committed(drag_with(Tool::Check, a, a)), Kind::Sticker { which: Sticker::Check, .. }));
+        // Dragging with the pointer tool puts the pointer's tip where the drag starts and the number where it ends;
+        // the arrow tool starts at the number.
+        assert!(matches!(committed(drag_with(Tool::NumberPointer, a, b)), Kind::NumberPointer { at, tip, .. } if at == (300.0, 250.0) && tip == (150.0, 150.0)));
+        assert!(matches!(committed(drag_with(Tool::NumberArrow, a, b)), Kind::NumberArrow { at, to, .. } if at == (150.0, 150.0) && to == (300.0, 250.0)));
+        // Too short a drag for a pointer or arrow is just a number.
+        assert!(matches!(committed(drag_with(Tool::NumberArrow, a, (151.0, 150.0))), Kind::Number { .. }));
+    }
+
+    #[test]
+    fn the_next_number_follows_the_ones_already_placed() {
+        let mut rig = Rig::new();
+        rig.with_selection(Tool::Number);
+        for expected in 1..=3u32 {
+            rig.press(200.0, 200.0);
+            let m = rig.release(200.0, 200.0);
+            assert!(matches!(&m, Some(Msg::Commit(s)) if matches!(s.kind, Kind::Number { n, .. } if n == expected)), "{m:?}");
+            rig.apply(m);
+        }
+    }
+
+    #[test]
+    fn a_text_callout_is_dragged_out_and_then_typed() {
+        // A real drag points it at something.
+        assert_eq!(drag_with(Tool::TextArrow, (150.0, 150.0), (300.0, 250.0)), Some(Msg::CalloutAt((150.0, 150.0), (300.0, 250.0), true)));
+        assert_eq!(drag_with(Tool::TextPointer, (150.0, 150.0), (300.0, 250.0)), Some(Msg::CalloutAt((150.0, 150.0), (300.0, 250.0), false)));
+        // A click is just text.
+        assert_eq!(drag_with(Tool::TextArrow, (150.0, 150.0), (152.0, 151.0)), Some(Msg::TextAt((150.0, 150.0))));
+    }
+
+    #[test]
+    fn the_pick_tool_selects_moves_and_lets_go_of_markup() {
+        let mut rig = Rig::new();
+        rig.with_selection(Tool::Pick);
+        let bottom = Shape { kind: Kind::Highlight(Rect { x: 150.0, y: 150.0, w: 100.0, h: 60.0 }), color: [255, 0, 0], width: 3.0 };
+        let top = Shape { kind: Kind::Highlight(Rect { x: 200.0, y: 170.0, w: 100.0, h: 60.0 }), color: [0, 255, 0], width: 3.0 };
+        rig.apply(Some(Msg::Commit(bottom)));
+        rig.apply(Some(Msg::Commit(top)));
+        // Where both overlap, the one drawn last is taken.
+        let m = rig.press(220.0, 190.0);
+        assert_eq!(m, Some(Msg::MoveBegin(1)));
+        rig.apply(m);
+        let m = rig.moved(240.0, 200.0);
+        assert_eq!(m, Some(Msg::MoveBy(20.0, 10.0)));
+        rig.apply(m);
+        let m = rig.release(240.0, 200.0);
+        assert_eq!(m, Some(Msg::MoveEnd));
+        rig.apply(m);
+        assert!(matches!(&rig.snip.shapes[1].kind, Kind::Highlight(r) if r.x == 220.0 && r.y == 180.0));
+        // Pressing on empty space chooses nothing.
+        assert_eq!(rig.press(450.0, 380.0), Some(Msg::Pick(None)));
     }
 
     #[test]

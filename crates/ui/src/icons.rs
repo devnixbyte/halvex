@@ -3,7 +3,7 @@
 use iced::widget::svg::Handle;
 use std::{collections::HashMap, sync::OnceLock};
 
-const ICONS: [(&str, &[u8]); 62] = [
+const ICONS: [(&str, &[u8]); 75] = [
     ("cursor", include_bytes!("../assets/icons/nr-cursor-symbolic.svg")),
     ("arrow", include_bytes!("../assets/icons/nr-arrow-symbolic.svg")),
     ("square", include_bytes!("../assets/icons/nr-square-symbolic.svg")),
@@ -28,6 +28,19 @@ const ICONS: [(&str, &[u8]); 62] = [
     ("close", include_bytes!("../assets/icons/nr-close-symbolic.svg")),
     ("minimize", include_bytes!("../assets/icons/nr-minimize-symbolic.svg")),
     ("star", include_bytes!("../assets/icons/nr-star-symbolic.svg")),
+    ("move", include_bytes!("../assets/icons/nr-move-symbolic.svg")),
+    ("marker", include_bytes!("../assets/icons/nr-marker-symbolic.svg")),
+    ("line", include_bytes!("../assets/icons/nr-line-symbolic.svg")),
+    ("double-arrow", include_bytes!("../assets/icons/nr-double-arrow-symbolic.svg")),
+    ("oval-fill", include_bytes!("../assets/icons/nr-oval-fill-symbolic.svg")),
+    ("number", include_bytes!("../assets/icons/nr-number-symbolic.svg")),
+    ("number-pointer", include_bytes!("../assets/icons/nr-number-pointer-symbolic.svg")),
+    ("number-arrow", include_bytes!("../assets/icons/nr-number-arrow-symbolic.svg")),
+    ("text-pointer", include_bytes!("../assets/icons/nr-text-pointer-symbolic.svg")),
+    ("text-arrow", include_bytes!("../assets/icons/nr-text-arrow-symbolic.svg")),
+    ("droplet", include_bytes!("../assets/icons/nr-droplet-symbolic.svg")),
+    ("warning", include_bytes!("../assets/icons/nr-warning-symbolic.svg")),
+    ("question", include_bytes!("../assets/icons/nr-question-symbolic.svg")),
     ("star-fill", include_bytes!("../assets/icons/nr-star-fill-symbolic.svg")),
     ("tag", include_bytes!("../assets/icons/nr-tag-symbolic.svg")),
     ("win-minimize", include_bytes!("../assets/icons/win-minimize.svg")),

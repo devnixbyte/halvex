@@ -829,8 +829,6 @@ impl App {
                 _ => state,
             };
             let seconds = elapsed as u64 / 1000;
-            // The red dot in the tray dims and brightens with the half-second tick.
-            let pulse = (elapsed / 500) % 2 == 0;
             let countdown = match self.phase {
                 Phase::Countdown(n) => Some(n),
                 _ => None,
@@ -838,7 +836,6 @@ impl App {
             tray.update(move |t: &mut tray::Tray| {
                 t.state = state;
                 t.seconds = seconds;
-                t.pulse = pulse;
                 t.countdown = countdown;
             });
         }
@@ -1518,10 +1515,15 @@ impl App {
         self.snip = Some(snip);
         let id = Id::unique();
         self.windows.insert(id, Win::Snip(Snip::WINDOW.to_string()));
-        Task::done(Message::NewBaseWindow {
+        let open = Task::done(Message::NewBaseWindow {
             settings: IcedXdgWindowSettings { size: Some(size), client_side_decorations: true },
             id,
-        })
+        });
+        // Debug builds only: the tool switches (`HALVEX_SNIP_TOOL`, `HALVEX_SNIP_OPEN`) apply here too.
+        let tools = snip::debug_script(Snip::WINDOW).into_iter().filter(|(_, m)| matches!(m, snip::Msg::Tool(_) | snip::Msg::Group(_)));
+        Task::batch(std::iter::once(open).chain(tools.map(|(delay, msg)| {
+            Task::perform(tokio::time::sleep(Duration::from_secs(delay + 1)), move |()| Message::Snip(msg.clone()))
+        })))
     }
 
     /// Reads a saved picture off the UI thread; it arrives as `EditLoaded`.
@@ -1572,22 +1574,19 @@ impl App {
                 }
             }
             Key::Named(Named::Enter) if snip.sel.is_some() && snip.text.is_none() => Msg::Copy,
+            // Removes the markup chosen with the Pick tool.
+            Key::Named(Named::Delete | Named::Backspace) if snip.picked.is_some() && snip.text.is_none() => Msg::Delete,
             Key::Character(c) if snip.windowed && snip.text.is_none() && !modifiers.command() && !modifiers.alt() => {
                 use snip::shape::Tool;
-                let tool = match c.to_lowercase().as_str() {
-                    "p" => Tool::Pen,
-                    "a" => Tool::Arrow,
-                    "r" => Tool::Rect,
-                    "e" => Tool::Ellipse,
-                    "h" => Tool::Highlight,
-                    "t" => Tool::Text,
-                    "b" => Tool::Blur,
+                let c = c.to_lowercase();
+                match c.as_str() {
                     "+" | "=" => return self.snip_message(Msg::ZoomIn),
                     "-" => return self.snip_message(Msg::ZoomOut),
                     "0" => return self.snip_message(Msg::ZoomFit),
                     "1" => return self.snip_message(Msg::ZoomActual),
-                    _ => return Task::none(),
-                };
+                    _ => {}
+                }
+                let Some(tool) = Tool::ALL.into_iter().find(|t| c.chars().next() == t.key()) else { return Task::none() };
                 Msg::Tool(tool)
             }
             Key::Character(c) if modifiers.command() => match c.to_lowercase().as_str() {
@@ -1596,6 +1595,7 @@ impl App {
                 "z" if modifiers.shift() => Msg::Redo,
                 "z" => Msg::Undo,
                 "y" => Msg::Redo,
+                "d" if snip.picked.is_some() && snip.text.is_none() => Msg::Duplicate,
                 "a" if snip.windowed => return Task::none(),
                 "a" => Msg::SelectAll,
                 "=" | "+" => Msg::ZoomIn,

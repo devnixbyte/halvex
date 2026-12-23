@@ -1,6 +1,6 @@
 //! Bakes the annotations into the captured pixels.
 
-use super::shape::{prims, Prim, Shape, MOSAIC_CELL};
+use super::shape::{prims, Prim, Shape, BLUR_SIGMA, MOSAIC_CELL};
 use crate::region::Rect;
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
 use std::sync::OnceLock;
@@ -212,6 +212,74 @@ pub fn text_outline(text: &str, at: (f64, f64), size: f64) -> Option<Vec<Seg>> {
     Some(segs)
 }
 
+/// Width and height of `text` at `size`, laid out as the renderers lay it out.
+pub fn text_extent(text: &str, size: f64) -> (f64, f64) {
+    let Some(font) = font() else {
+        let lines = text.lines().count().max(1) as f64;
+        return (text.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f64 * size * 0.56, lines * size * 1.25);
+    };
+    let scaled = font.as_scaled(font.pt_to_px_scale(size as f32).unwrap_or(PxScale::from(size as f32)));
+    let line_height = f64::from(scaled.height() + scaled.line_gap());
+    let mut widest = 0.0f32;
+    for line in text.lines() {
+        let mut x = 0.0f32;
+        let mut previous = None;
+        for ch in line.chars() {
+            let id = font.glyph_id(ch);
+            if let Some(p) = previous {
+                x += scaled.kern(p, id);
+            }
+            x += scaled.h_advance(id);
+            previous = Some(id);
+        }
+        widest = widest.max(x);
+    }
+    (f64::from(widest), text.lines().count().max(1) as f64 * line_height)
+}
+
+/// Where the top-left of `text` goes. With `center`, `at` is the middle of the letters (the middle of a capital's
+/// height, not of the line, which would sit low).
+pub fn text_origin(at: (f64, f64), text: &str, size: f64, center: bool) -> (f64, f64) {
+    if !center {
+        return at;
+    }
+    let (w, _) = text_extent(text, size);
+    let Some(f) = font() else { return (at.0 - w / 2.0, at.1 - size * 0.6) };
+    let scale = f.pt_to_px_scale(size as f32).unwrap_or(PxScale::from(size as f32));
+    let ascent = f64::from(f.as_scaled(scale).ascent());
+    // The middle of a capital letter, measured from the font, above the baseline (a negative number).
+    let cap_middle = f
+        .outline_glyph(f.glyph_id('H').with_scale_and_position(scale, ab_glyph::point(0.0, 0.0)))
+        .map_or(-size * 0.4, |o| {
+            let b = o.px_bounds();
+            f64::from(b.min.y + b.max.y) / 2.0
+        });
+    (at.0 - w / 2.0, at.1 - cap_middle - ascent)
+}
+
+/// Blurs the part of `pixmap` inside the box with a Gaussian of `sigma` pixels.
+fn gaussian(pixmap: &mut Pixmap, x0: f64, y0: f64, x1: f64, y1: f64, sigma: f32) {
+    let (w, h) = (pixmap.width() as i64, pixmap.height() as i64);
+    let (x0, y0) = ((x0.round() as i64).clamp(0, w), (y0.round() as i64).clamp(0, h));
+    let (x1, y1) = ((x1.round() as i64).clamp(0, w), (y1.round() as i64).clamp(0, h));
+    if x1 - x0 < 2 || y1 - y0 < 2 {
+        return;
+    }
+    let (bw, bh) = ((x1 - x0) as u32, (y1 - y0) as u32);
+    let mut part = image::RgbaImage::new(bw, bh);
+    for row in 0..bh as usize {
+        let src = (((y0 as usize + row) * w as usize) + x0 as usize) * 4;
+        let dst = row * bw as usize * 4;
+        part.as_mut()[dst..dst + bw as usize * 4].copy_from_slice(&pixmap.data()[src..src + bw as usize * 4]);
+    }
+    let blurred = image::imageops::blur(&part, sigma);
+    for row in 0..bh as usize {
+        let dst = (((y0 as usize + row) * w as usize) + x0 as usize) * 4;
+        let src = row * bw as usize * 4;
+        pixmap.data_mut()[dst..dst + bw as usize * 4].copy_from_slice(&blurred.as_raw()[src..src + bw as usize * 4]);
+    }
+}
+
 fn draw_text(pixmap: &mut Pixmap, at: (f64, f64), text: &str, size: f64, color: [u8; 4]) {
     let Some(font) = font() else { return };
     let (w, h) = (pixmap.width() as i32, pixmap.height() as i32);
@@ -289,7 +357,34 @@ pub fn compose(frame: &Frame, crop: Rect, shapes: &[Shape]) -> Result<image::Rgb
                     let (ax, ay) = to_px((rect.x, rect.y));
                     mosaic(&mut pixmap, ax, ay, ax + rect.w * k, ay + rect.h * k, MOSAIC_CELL * k);
                 }
-                Prim::Text { at, text, size, color } => draw_text(&mut pixmap, to_px(at), &text, size * k, color),
+                Prim::Blur { rect } => {
+                    let (ax, ay) = to_px((rect.x, rect.y));
+                    gaussian(&mut pixmap, ax, ay, ax + rect.w * k, ay + rect.h * k, ((BLUR_SIGMA * k) as f32).max(4.0));
+                }
+                Prim::Poly { points, color } => {
+                    let mut pb = PathBuilder::new();
+                    for (i, p) in points.iter().enumerate() {
+                        let (x, y) = to_px(*p);
+                        if i == 0 {
+                            pb.move_to(x as f32, y as f32);
+                        } else {
+                            pb.line_to(x as f32, y as f32);
+                        }
+                    }
+                    pb.close();
+                    if let Some(path) = pb.finish() {
+                        pixmap.fill_path(&path, &paint(color), FillRule::Winding, Transform::identity(), None);
+                    }
+                }
+                Prim::Disc { center, radius, color } => {
+                    let (x, y) = to_px(center);
+                    if let Some(path) = PathBuilder::from_circle(x as f32, y as f32, (radius * k) as f32) {
+                        pixmap.fill_path(&path, &paint(color), FillRule::Winding, Transform::identity(), None);
+                    }
+                }
+                Prim::Text { at, text, size, color, center } => {
+                    draw_text(&mut pixmap, to_px(text_origin(at, &text, size, center)), &text, size * k, color)
+                }
             }
         }
     }
@@ -323,6 +418,88 @@ mod tests {
 
     fn px(img: &image::RgbaImage, x: u32, y: u32) -> [u8; 4] {
         img.get_pixel(x, y).0
+    }
+
+    /// A 200×200 frame at scale 1 with a hard black and white check pattern, for judging blur.
+    fn checks() -> Frame {
+        let mut rgba = Vec::new();
+        for y in 0..200u32 {
+            for x in 0..200u32 {
+                let v = if (x / 4 + y / 4) % 2 == 0 { 255 } else { 0 };
+                rgba.extend_from_slice(&[v, v, v, 255]);
+            }
+        }
+        Frame { width: 200, height: 200, rgba, logical: (200.0, 200.0) }
+    }
+
+    /// How much neighbouring pixels differ, summed: a sharp pattern has a lot, a blurred one little.
+    fn roughness(img: &image::RgbaImage, x0: u32, y0: u32, w: u32, h: u32) -> u64 {
+        let mut sum = 0u64;
+        for y in y0..y0 + h {
+            for x in x0..x0 + w - 1 {
+                sum += u64::from(img.get_pixel(x, y)[0].abs_diff(img.get_pixel(x + 1, y)[0]));
+            }
+        }
+        sum
+    }
+
+    #[test]
+    fn the_smooth_blur_hides_detail_inside_its_box_and_leaves_the_rest() {
+        let whole = Rect { x: 0.0, y: 0.0, w: 200.0, h: 200.0 };
+        let blur = Shape { kind: Kind::GaussBlur(Rect { x: 20.0, y: 20.0, w: 80.0, h: 80.0 }), color: [255, 0, 0], width: 3.0 };
+        let plain = compose(&checks(), whole, &[]).unwrap();
+        let blurred = compose(&checks(), whole, &[blur]).unwrap();
+        assert!(roughness(&blurred, 30, 30, 60, 60) * 5 < roughness(&plain, 30, 30, 60, 60), "the box is still sharp");
+        // Outside the box nothing changed.
+        assert_eq!(roughness(&blurred, 120, 120, 60, 60), roughness(&plain, 120, 120, 60, 60));
+        assert_eq!(px(&blurred, 150, 150), px(&plain, 150, 150));
+    }
+
+    #[test]
+    fn a_number_is_a_coloured_disc_with_its_digits_in_the_middle() {
+        let at = (100.0, 100.0);
+        let shape = Shape { kind: Kind::Number { at, n: 8 }, color: [20, 60, 200], width: 4.0 };
+        let img = compose(&checks(), Rect { x: 0.0, y: 0.0, w: 200.0, h: 200.0 }, &[shape]).unwrap();
+        let radius = crate::snip::shape::number_radius(4.0);
+        // The disc covers the checks right at its edge, and not beyond it.
+        let near_edge = px(&img, (100.0 + radius - 2.5) as u32, 100);
+        assert!(near_edge[2] > 150 && near_edge[0] < 80, "disc edge was {near_edge:?}");
+        assert!(matches!(px(&img, 100 + radius as u32 + 4, 100), [0, 0, 0, 255] | [255, 255, 255, 255]));
+        // The white digit marks, found by their colour, are centred on the disc.
+        let (mut sx, mut sy, mut n) = (0u64, 0u64, 0u64);
+        for y in 0..200u32 {
+            for x in 0..200u32 {
+                let p = px(&img, x, y);
+                let inside = f64::from(x).hypot(f64::from(y)) > 0.0 && (f64::from(x) - 100.0).hypot(f64::from(y) - 100.0) < radius - 2.0;
+                if inside && p[0] > 200 && p[1] > 200 && p[2] > 200 {
+                    sx += u64::from(x);
+                    sy += u64::from(y);
+                    n += 1;
+                }
+            }
+        }
+        assert!(n > 20, "no digit was drawn");
+        let (cx, cy) = (sx as f64 / n as f64, sy as f64 / n as f64);
+        assert!((cx - 100.0).abs() < 2.5 && (cy - 100.0).abs() < 2.5, "digit centre ({cx:.1}, {cy:.1}) is off the disc centre");
+    }
+
+    #[test]
+    fn the_marker_pen_and_the_oval_highlight_let_the_page_through() {
+        let whole = Rect { x: 0.0, y: 0.0, w: 200.0, h: 200.0 };
+        let oval = Shape { kind: Kind::MarkerEllipse(Rect { x: 20.0, y: 20.0, w: 100.0, h: 60.0 }), color: [255, 220, 0], width: 3.0 };
+        let img = compose(&checks(), whole, &[oval]).unwrap();
+        // (72, 50) is in a white square of the pattern and (76, 50) in a black one.
+        let white = px(&img, 72, 50);
+        let black = px(&img, 76, 50);
+        // Both the white and the black squares under it are still told apart, and both are tinted yellow.
+        assert!(white[0] != black[0] || white[2] != black[2]);
+        assert!(white[0] > 200 && black[0] > 60 && black[2] < 60, "{white:?} {black:?}");
+        // Outside the oval: untouched.
+        assert_eq!(px(&img, 160, 160), px(&compose(&checks(), whole, &[]).unwrap(), 160, 160));
+        let pen = Shape { kind: Kind::MarkerPen(vec![(10.0, 150.0), (190.0, 150.0)]), color: [0, 200, 255], width: 3.0 };
+        let img = compose(&checks(), whole, &[pen]).unwrap();
+        let (a, b) = (px(&img, 40, 150), px(&img, 44, 150));
+        assert_ne!(a, b, "the page shows through the marker");
     }
 
     #[test]

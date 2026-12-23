@@ -23,7 +23,7 @@ use halvex_core::{
     niri::Output,
 };
 use render::Frame;
-use shape::{Kind, Pt, Rgb, Shape, Tool};
+use shape::{Group, Kind, Pt, Rgb, Shape, Tool};
 use std::{collections::HashMap, io::Write, path::PathBuf, process::{Command, Stdio}, sync::Arc};
 
 /// The colours offered in the toolbar.
@@ -61,13 +61,26 @@ pub enum Msg {
     Captured(Shared<Result<Vec<(String, Frame)>, String>>),
     Select(String, Option<Rect>),
     SelectAll,
+    /// Choose a tool (and remember it for its group).
     Tool(Tool),
+    /// A group button: choose its last-used tool, or, if it is already chosen, open or close the rest of its tools.
+    Group(Group),
     Color(Rgb),
     Width(f64),
     Commit(Shape),
     Undo,
     Redo,
     TextAt(Pt),
+    /// Text for a callout: it is typed at the first point and points at the second (`true`: with an arrow).
+    CalloutAt(Pt, Pt, bool),
+    /// The markup under the pointer was chosen (or none).
+    Pick(Option<usize>),
+    /// Start moving the chosen markup, then move it by this much from where it was, then let go.
+    MoveBegin(usize),
+    MoveBy(f64, f64),
+    MoveEnd,
+    Delete,
+    Duplicate,
     TextInput(String),
     TextCommit,
     TextCancel,
@@ -111,9 +124,20 @@ pub struct Snip {
     pub color: Rgb,
     pub width: f64,
     pub shapes: Vec<Shape>,
-    undone: Vec<Shape>,
+    /// Earlier and later states of the markup, for undo and redo. Whole lists are kept, so moving, copying and
+    /// deleting markup can be undone as easily as drawing it.
+    past: Vec<Vec<Shape>>,
+    future: Vec<Vec<Shape>>,
+    /// The markup chosen with the Pick tool, and the original of it while it is being moved.
+    pub picked: Option<usize>,
+    moving: Option<(usize, Shape)>,
     /// A text box being typed: where it sits and what it says.
     pub text: Option<(Pt, String)>,
+    /// When the text is for a callout: the point it points at, and whether with an arrow.
+    callout: Option<(Pt, bool)>,
+    /// The tool last used in each group, and the group whose other tools are showing.
+    group_tools: Vec<(Group, Tool)>,
+    pub open_group: Option<Group>,
     /// What the editor is busy with, shown instead of the toolbar.
     pub busy: Option<&'static str>,
     /// Editing in a window of its own (one picture, no selection to adjust) instead of over the screen.
@@ -147,8 +171,14 @@ impl Snip {
             color: COLORS[0],
             width: WIDTHS[0],
             shapes: Vec::new(),
-            undone: Vec::new(),
+            past: Vec::new(),
+            future: Vec::new(),
+            picked: None,
+            moving: None,
             text: None,
+            callout: None,
+            group_tools: Group::ALL.iter().map(|g| (*g, g.tools()[0])).collect(),
+            open_group: None,
             busy: None,
             windowed: false,
             zoom: None,
@@ -173,6 +203,8 @@ impl Snip {
         snip.frames.insert(Self::WINDOW.to_string(), Arc::new(frame));
         snip.active = Some(Self::WINDOW.to_string());
         snip.sel = Some(Rect { x: 0.0, y: 0.0, w, h });
+        // Each shape can still be undone, one by one, as when it was drawn.
+        snip.past = (0..shapes.len()).map(|i| shapes[..i].to_vec()).collect();
         snip.shapes = shapes;
         snip.windowed = true;
         snip.tool = Tool::Pen;
@@ -204,11 +236,37 @@ impl Snip {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.shapes.is_empty()
+        !self.past.is_empty()
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.undone.is_empty()
+        !self.future.is_empty()
+    }
+
+    /// Remembers the markup as it is, before a change.
+    fn record(&mut self) {
+        self.past.push(self.shapes.clone());
+        if self.past.len() > 200 {
+            self.past.remove(0);
+        }
+        self.future.clear();
+    }
+
+    /// The tool a group button chooses.
+    pub fn tool_of(&self, group: Group) -> Tool {
+        self.group_tools.iter().find(|(g, _)| *g == group).map_or(group.tools()[0], |(_, t)| *t)
+    }
+
+    /// The number the next number marker gets.
+    pub fn next_number(&self) -> u32 {
+        self.shapes
+            .iter()
+            .filter_map(|s| match &s.kind {
+                Kind::Number { n, .. } | Kind::NumberPointer { n, .. } | Kind::NumberArrow { n, .. } => Some(*n),
+                _ => None,
+            })
+            .max()
+            .map_or(1, |n| n + 1)
     }
 
     /// Grabs every monitor on a thread. The result arrives as `Msg::Captured`.
@@ -237,10 +295,15 @@ impl Snip {
     }
 
     fn commit_text(&mut self) {
+        let callout = self.callout.take();
         if let Some((at, text)) = self.text.take() {
             if !text.trim().is_empty() {
-                self.shapes.push(Shape { kind: Kind::Text { at, text }, color: self.color, width: self.width });
-                self.undone.clear();
+                self.record();
+                let kind = match callout {
+                    Some((tip, arrow)) => Kind::Callout { at, tip, text, arrow },
+                    None => Kind::Text { at, text },
+                };
+                self.shapes.push(Shape { kind, color: self.color, width: self.width });
             }
         }
     }
@@ -271,8 +334,11 @@ impl Snip {
                 self.commit_text();
                 if self.active.as_ref() != Some(&output) {
                     self.shapes.clear();
-                    self.undone.clear();
+                    self.past.clear();
+                    self.future.clear();
+                    self.picked = None;
                     self.text = None;
+                    self.callout = None;
                 }
                 self.active = Some(output);
                 self.sel = rect;
@@ -291,6 +357,28 @@ impl Snip {
             Msg::Tool(tool) => {
                 self.commit_text();
                 self.tool = tool;
+                self.open_group = None;
+                if tool != Tool::Pick {
+                    self.picked = None;
+                }
+                let group = tool.group();
+                if let Some(entry) = self.group_tools.iter_mut().find(|(g, _)| *g == group) {
+                    entry.1 = tool;
+                }
+                none(Task::none())
+            }
+            Msg::Group(group) => {
+                self.commit_text();
+                if self.tool.group() == group {
+                    // Already chosen: a second press shows or hides the other tools of the group.
+                    self.open_group = if self.open_group == Some(group) || group.tools().len() < 2 { None } else { Some(group) };
+                } else {
+                    self.tool = self.tool_of(group);
+                    self.open_group = None;
+                    if self.tool != Tool::Pick {
+                        self.picked = None;
+                    }
+                }
                 none(Task::none())
             }
             Msg::Color(c) => {
@@ -303,23 +391,75 @@ impl Snip {
             }
             Msg::Commit(shape) => {
                 self.commit_text();
+                self.record();
                 self.shapes.push(shape);
-                self.undone.clear();
                 none(Task::none())
             }
             Msg::Undo => {
-                if self.text.take().is_none() {
-                    if let Some(s) = self.shapes.pop() {
-                        self.undone.push(s);
-                    }
+                if self.text.take().is_some() {
+                    self.callout = None;
+                } else if let Some(before) = self.past.pop() {
+                    self.future.push(std::mem::replace(&mut self.shapes, before));
+                    self.picked = None;
                 }
                 none(Task::none())
             }
             Msg::Redo => {
-                if let Some(s) = self.undone.pop() {
-                    self.shapes.push(s);
+                if let Some(after) = self.future.pop() {
+                    self.past.push(std::mem::replace(&mut self.shapes, after));
+                    self.picked = None;
                 }
                 none(Task::none())
+            }
+            Msg::Pick(index) => {
+                self.picked = index.filter(|i| *i < self.shapes.len());
+                none(Task::none())
+            }
+            Msg::MoveBegin(i) => {
+                if let Some(shape) = self.shapes.get(i).cloned() {
+                    self.record();
+                    self.picked = Some(i);
+                    self.moving = Some((i, shape));
+                }
+                none(Task::none())
+            }
+            Msg::MoveBy(dx, dy) => {
+                if let Some((i, original)) = &self.moving {
+                    if let Some(slot) = self.shapes.get_mut(*i) {
+                        *slot = original.shifted(dx, dy);
+                    }
+                }
+                none(Task::none())
+            }
+            Msg::MoveEnd => {
+                if self.moving.take().is_some() && self.past.last() == Some(&self.shapes) {
+                    // It was only a click: there is nothing to undo.
+                    self.past.pop();
+                }
+                none(Task::none())
+            }
+            Msg::Delete => {
+                if let Some(i) = self.picked.filter(|i| *i < self.shapes.len()) {
+                    self.record();
+                    self.shapes.remove(i);
+                    self.picked = None;
+                }
+                none(Task::none())
+            }
+            Msg::Duplicate => {
+                if let Some(i) = self.picked.filter(|i| *i < self.shapes.len()) {
+                    self.record();
+                    let copy = self.shapes[i].shifted(18.0, 18.0);
+                    self.shapes.push(copy);
+                    self.picked = Some(self.shapes.len() - 1);
+                }
+                none(Task::none())
+            }
+            Msg::CalloutAt(at, tip, arrow) => {
+                self.commit_text();
+                self.text = Some((at, String::new()));
+                self.callout = Some((tip, arrow));
+                none(iced::widget::operation::focus(text_input_id()))
             }
             Msg::TextAt(at) => {
                 self.commit_text();
@@ -338,6 +478,7 @@ impl Snip {
             }
             Msg::TextCancel => {
                 self.text = None;
+                self.callout = None;
                 none(Task::none())
             }
             Msg::Copy => self.start("Copying…", |frame, crop, shapes| {
@@ -600,7 +741,39 @@ pub fn debug_script(first_output: &str) -> Vec<(u64, Msg)> {
             (Kind::Pen(vec![(x + w * 0.5, y + h * 0.05), (x + w * 0.6, y + h * 0.09), (x + w * 0.7, y + h * 0.04), (x + w * 0.8, y + h * 0.08)]), COLORS[5], 3.0),
         ];
         for (kind, color, width) in shapes {
-            script.push((0, Msg::Commit(Shape { kind, color, width })));
+            script.push((1, Msg::Commit(Shape { kind, color, width })));
+        }
+        // `HALVEX_SNIP_DEMO=2` adds one of each of the other kinds.
+        if std::env::var("HALVEX_SNIP_DEMO").as_deref() == Ok("2") {
+            use shape::Sticker;
+            let more = [
+                (Kind::Line((x + w * 0.05, y + h * 0.92), (x + w * 0.3, y + h * 0.92)), COLORS[4], 4.0),
+                (Kind::DoubleArrow((x + w * 0.35, y + h * 0.92), (x + w * 0.6, y + h * 0.92)), COLORS[1], 4.0),
+                (Kind::MarkerPen(vec![(x + w * 0.55, y + h * 0.7), (x + w * 0.7, y + h * 0.72), (x + w * 0.85, y + h * 0.68)]), COLORS[2], 3.0),
+                (Kind::MarkerEllipse(Rect { x: x + w * 0.62, y: y + h * 0.78, w: w * 0.2, h: h * 0.12 }), COLORS[3], 3.0),
+                (Kind::Number { at: (x + w * 0.1, y + h * 0.15), n: 1 }, COLORS[0], 4.0),
+                (Kind::NumberArrow { at: (x + w * 0.3, y + h * 0.15), to: (x + w * 0.45, y + h * 0.35), n: 2 }, COLORS[4], 4.0),
+                (Kind::NumberPointer { at: (x + w * 0.75, y + h * 0.35), tip: (x + w * 0.62, y + h * 0.5), n: 3 }, COLORS[3], 4.0),
+                (Kind::Callout { at: (x + w * 0.05, y + h * 0.62), tip: (x + w * 0.2, y + h * 0.45), text: "Look here".into(), arrow: false }, COLORS[1], 3.0),
+                (Kind::Callout { at: (x + w * 0.4, y + h * 0.55), tip: (x + w * 0.55, y + h * 0.4), text: "And here".into(), arrow: true }, COLORS[0], 3.0),
+                (Kind::GaussBlur(Rect { x: x + w * 0.02, y: y + h * 0.02, w: w * 0.18, h: h * 0.06 }), COLORS[0], 3.0),
+                (Kind::Sticker { at: (x + w * 0.9, y + h * 0.1), which: Sticker::Check }, COLORS[0], 4.0),
+                (Kind::Sticker { at: (x + w * 0.9, y + h * 0.25), which: Sticker::Warning }, COLORS[0], 4.0),
+                (Kind::Sticker { at: (x + w * 0.9, y + h * 0.4), which: Sticker::Star }, COLORS[0], 4.0),
+            ];
+            for (kind, color, width) in more {
+                script.push((1, Msg::Commit(Shape { kind, color, width })));
+            }
+        }
+    }
+    // `HALVEX_SNIP_TOOL=<name>` chooses a tool (its name in lower case, e.g. `arrow`); `HALVEX_SNIP_OPEN` then
+    // presses its group button again, which opens the rest of the group.
+    if let Ok(name) = std::env::var("HALVEX_SNIP_TOOL") {
+        if let Some(tool) = Tool::ALL.into_iter().find(|t| format!("{t:?}").to_lowercase() == name.to_lowercase()) {
+            script.push((0, Msg::Tool(tool)));
+            if std::env::var_os("HALVEX_SNIP_OPEN").is_some() {
+                script.push((0, Msg::Group(tool.group())));
+            }
         }
     }
     let action = match std::env::var("HALVEX_SNIP_ACTION").as_deref() {
@@ -663,6 +836,111 @@ mod tests {
 
     fn arrow() -> Shape {
         Shape { kind: Kind::Arrow((0.0, 0.0), (10.0, 10.0)), color: COLORS[0], width: 3.0 }
+    }
+
+    fn square(x: f64) -> Shape {
+        Shape { kind: Kind::Highlight(Rect { x, y: 10.0, w: 20.0, h: 20.0 }), color: COLORS[1], width: 3.0 }
+    }
+
+    #[test]
+    fn moving_markup_can_be_undone_and_a_plain_click_leaves_nothing_to_undo() {
+        let mut s = snip();
+        let _ = s.update(Msg::Commit(square(10.0)));
+        let _ = s.update(Msg::Commit(square(100.0)));
+        let before = s.shapes.clone();
+        let _ = s.update(Msg::MoveBegin(0));
+        let _ = s.update(Msg::MoveBy(5.0, 2.0));
+        let _ = s.update(Msg::MoveBy(30.0, 4.0));
+        let _ = s.update(Msg::MoveEnd);
+        assert_eq!(s.shapes[0], before[0].shifted(30.0, 4.0), "it follows the pointer from where it was taken, not step by step");
+        assert_eq!(s.shapes[1], before[1]);
+        let _ = s.update(Msg::Undo);
+        assert_eq!(s.shapes, before);
+        let _ = s.update(Msg::Redo);
+        assert_eq!(s.shapes[0], before[0].shifted(30.0, 4.0));
+        // A click without moving adds nothing to undo.
+        let depth = s.past.len();
+        let _ = s.update(Msg::MoveBegin(1));
+        let _ = s.update(Msg::MoveEnd);
+        assert_eq!(s.past.len(), depth);
+    }
+
+    #[test]
+    fn copying_and_deleting_markup_work_on_the_chosen_one_and_undo() {
+        let mut s = snip();
+        let _ = s.update(Msg::Commit(square(10.0)));
+        let _ = s.update(Msg::Commit(square(100.0)));
+        // Nothing chosen: nothing happens.
+        let _ = s.update(Msg::Delete);
+        let _ = s.update(Msg::Duplicate);
+        assert_eq!(s.shapes.len(), 2);
+        let _ = s.update(Msg::Pick(Some(0)));
+        let _ = s.update(Msg::Duplicate);
+        assert_eq!(s.shapes.len(), 3);
+        assert_eq!(s.shapes[2], square(10.0).shifted(18.0, 18.0));
+        assert_eq!(s.picked, Some(2), "the copy is the chosen one");
+        let _ = s.update(Msg::Delete);
+        assert_eq!((s.shapes.len(), s.picked), (2, None));
+        let _ = s.update(Msg::Undo);
+        assert_eq!(s.shapes.len(), 3);
+        let _ = s.update(Msg::Undo);
+        assert_eq!(s.shapes.len(), 2);
+        // A choice past the end is ignored.
+        let _ = s.update(Msg::Pick(Some(9)));
+        assert_eq!(s.picked, None);
+    }
+
+    #[test]
+    fn numbers_count_on_from_the_highest_and_reuse_after_an_undo() {
+        let mut s = snip();
+        assert_eq!(s.next_number(), 1);
+        let number = |n| Shape { kind: Kind::Number { at: (5.0, 5.0), n }, color: COLORS[0], width: 3.0 };
+        let _ = s.update(Msg::Commit(number(1)));
+        let _ = s.update(Msg::Commit(Shape { kind: Kind::NumberArrow { at: (5.0, 5.0), to: (50.0, 50.0), n: 2 }, color: COLORS[0], width: 3.0 }));
+        assert_eq!(s.next_number(), 3);
+        let _ = s.update(Msg::Undo);
+        assert_eq!(s.next_number(), 2);
+    }
+
+    #[test]
+    fn a_callout_asks_for_text_and_keeps_its_pointer() {
+        let mut s = snip();
+        let _ = s.update(Msg::CalloutAt((10.0, 10.0), (90.0, 60.0), true));
+        let _ = s.update(Msg::TextInput("look here".into()));
+        let _ = s.update(Msg::TextCommit);
+        assert_eq!(s.shapes.len(), 1);
+        assert!(matches!(&s.shapes[0].kind, Kind::Callout { tip, arrow: true, text, .. } if *tip == (90.0, 60.0) && text == "look here"));
+        // Cancelled, or left empty, it makes nothing and the next plain text is plain.
+        let _ = s.update(Msg::CalloutAt((10.0, 10.0), (90.0, 60.0), false));
+        let _ = s.update(Msg::TextCancel);
+        let _ = s.update(Msg::TextAt((5.0, 5.0)));
+        let _ = s.update(Msg::TextInput("plain".into()));
+        let _ = s.update(Msg::TextCommit);
+        assert!(matches!(&s.shapes[1].kind, Kind::Text { .. }));
+        assert_eq!(s.shapes.len(), 2);
+    }
+
+    #[test]
+    fn a_group_button_chooses_its_last_tool_and_a_second_press_opens_the_rest() {
+        use super::shape::Group;
+        let mut s = snip();
+        let _ = s.update(Msg::Group(Group::Lines));
+        assert_eq!(s.tool, Tool::Line);
+        assert_eq!(s.open_group, None);
+        // Pressing the chosen group's button opens its other tools; pressing again closes them.
+        let _ = s.update(Msg::Group(Group::Lines));
+        assert_eq!(s.open_group, Some(Group::Lines));
+        let _ = s.update(Msg::Tool(Tool::DoubleArrow));
+        assert_eq!((s.tool, s.open_group), (Tool::DoubleArrow, None));
+        // Leaving the group and coming back finds the tool that was last used there.
+        let _ = s.update(Msg::Group(Group::Pens));
+        assert_eq!(s.tool, Tool::Pen);
+        let _ = s.update(Msg::Group(Group::Lines));
+        assert_eq!(s.tool, Tool::DoubleArrow);
+        // A group with one tool never opens.
+        let _ = s.update(Msg::Group(Group::Pick));
+        let _ = s.update(Msg::Group(Group::Pick));
+        assert_eq!(s.open_group, None);
     }
 
     #[test]

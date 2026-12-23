@@ -210,6 +210,16 @@ impl Look {
         }
     }
 
+    /// A quiet panel inside another surface, for a group of tools opened in place.
+    pub fn panel_soft(&self) -> impl Fn(&Theme) -> container::Style {
+        let bg = mix(self.sidebar, self.text, 0.06);
+        move |_| container::Style {
+            background: Some(Background::Color(bg)),
+            border: Border { radius: 10.0.into(), ..Default::default() },
+            ..Default::default()
+        }
+    }
+
     pub fn thumb(&self) -> impl Fn(&Theme) -> container::Style {
         let (bg, r) = (self.sidebar, self.radius);
         move |_| container::Style {

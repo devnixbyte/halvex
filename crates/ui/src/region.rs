@@ -26,7 +26,7 @@ pub enum Grab {
 }
 
 impl Rect {
-    fn contains(&self, px: f64, py: f64) -> bool {
+    pub fn contains(&self, px: f64, py: f64) -> bool {
         px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
     }
 }

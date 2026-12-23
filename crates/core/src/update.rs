@@ -77,8 +77,8 @@ mod tests {
 
     #[test]
     fn the_repository_address_gives_the_api_address() {
-        assert_eq!(slug(), "devnixbyte/halvex-rec");
-        assert_eq!(release_url(), "https://api.github.com/repos/devnixbyte/halvex-rec/releases/latest");
+        assert_eq!(slug(), "devnixbyte/halvex");
+        assert_eq!(release_url(), "https://api.github.com/repos/devnixbyte/halvex/releases/latest");
     }
 
     #[test]

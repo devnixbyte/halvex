@@ -89,13 +89,6 @@ fn made_icons(key: &str, make: impl FnOnce() -> String) -> Vec<ksni::Icon> {
 const TILE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128"><defs><linearGradient id="tile" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2f3a40"/><stop offset="1" stop-color="#1c2327"/></linearGradient></defs><rect x="6" y="6" width="116" height="116" rx="30" fill="url(#tile)"/>"##;
 const BRACKETS: &str = "M29 47 V29 H47 M81 29 H99 V47 M99 81 V99 H81 M47 99 H29 V81";
 
-/// The red dot at the low point of its pulse: smaller and darker, so the icon seems to breathe.
-fn dim_svg() -> String {
-    format!(
-        r##"{TILE}<path d="{BRACKETS}" fill="none" stroke="#a45f62" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="64" cy="64" r="13" fill="#a45f62"/></svg>"##
-    )
-}
-
 /// Each digit as lines on a unit square (x across, y down), drawn with round ends.
 fn glyph(digit: u32) -> &'static [&'static [(f32, f32)]] {
     match digit {
@@ -133,8 +126,6 @@ pub struct Tray {
     pub state: State,
     /// Whole seconds recorded so far, not counting time paused.
     pub seconds: u64,
-    /// While recording, flips to make the red dot pulse.
-    pub pulse: bool,
     /// The number being counted down before a recording starts.
     pub countdown: Option<u32>,
 }
@@ -144,7 +135,6 @@ impl Tray {
     fn picture(&self) -> Vec<ksni::Icon> {
         match (self.state, self.countdown) {
             (State::Preparing, Some(n)) if (1..=99).contains(&n) => made_icons(&format!("count-{n}"), || countdown_svg(n)),
-            (State::Recording, _) if !self.pulse => made_icons("recording-dim", dim_svg),
             _ => icons(self.state),
         }
     }
@@ -234,7 +224,7 @@ impl ksni::Tray for Tray {
 pub type Handle = ksni::blocking::Handle<Tray>;
 
 pub fn spawn() -> Option<Handle> {
-    Tray { state: State::Idle, seconds: 0, pulse: true, countdown: None }
+    Tray { state: State::Idle, seconds: 0, countdown: None }
         .spawn()
         .map_err(|e| tracing::warn!("no tray icon: {e}"))
         .ok()
@@ -285,7 +275,7 @@ mod tests {
     #[test]
     fn the_menu_and_tooltip_follow_the_state() {
         use ksni::Tray as _;
-        let t = Tray { state: State::Paused, seconds: 3725, pulse: true, countdown: None };
+        let t = Tray { state: State::Paused, seconds: 3725, countdown: None };
         assert_eq!(t.tool_tip().description, "Recording paused  1:02:05");
         assert_eq!(clock(7), "00:07");
         assert_eq!(clock(754), "12:34");
@@ -295,7 +285,7 @@ mod tests {
         }).collect();
         assert_eq!(labels[0], "Recording paused  1:02:05");
         assert!(labels.contains(&"Resume".to_string()));
-        assert!(!Tray { state: State::Idle, seconds: 9, pulse: true, countdown: None }.status_line().contains(':'));
+        assert!(!Tray { state: State::Idle, seconds: 9, countdown: None }.status_line().contains(':'));
         assert!(t.icon_name().is_empty());
         assert!(!t.icon_pixmap().is_empty());
     }
@@ -307,7 +297,7 @@ mod tests {
 
     #[test]
     fn every_countdown_number_has_its_own_amber_picture() {
-        let pictures: Vec<Vec<ksni::Icon>> = (1..=10).map(|n| Tray { state: State::Preparing, seconds: 0, pulse: true, countdown: Some(n) }.picture()).collect();
+        let pictures: Vec<Vec<ksni::Icon>> = (1..=10).map(|n| Tray { state: State::Preparing, seconds: 0, countdown: Some(n) }.picture()).collect();
         for set in &pictures {
             assert_eq!(set.len(), SIZES.len());
         }
@@ -322,24 +312,31 @@ mod tests {
             let amber = (16..48).flat_map(|y| (16..48).map(move |x| (x, y))).filter(|(x, y)| lit(big, *x, *y)).count();
             assert!(amber > 40, "only {amber} amber pixels");
         }
-        assert_eq!(Tray { state: State::Preparing, seconds: 0, pulse: true, countdown: Some(3) }.status_line(), "Starting in 3");
+        assert_eq!(Tray { state: State::Preparing, seconds: 0, countdown: Some(3) }.status_line(), "Starting in 3");
     }
 
     #[test]
-    fn the_recording_dot_pulses_between_two_pictures() {
-        let bright = Tray { state: State::Recording, seconds: 0, pulse: true, countdown: None }.picture();
-        let dim = Tray { state: State::Recording, seconds: 0, pulse: false, countdown: None }.picture();
-        assert_ne!(bright[4].data, dim[4].data);
-        // The dim one has the smaller dot: fewer red-ish pixels at the centre.
-        let red = |icon: &ksni::Icon| (24..40).flat_map(|y| (24..40).map(move |x| (x, y))).filter(|(x, y)| {
+    fn the_recording_icon_is_one_steady_red_dot_in_the_shared_frame() {
+        // Nothing changes from second to second: the picture depends on the state alone.
+        let at = |seconds: u64| Tray { state: State::Recording, seconds, countdown: None }.picture();
+        assert_eq!(at(0)[4].data, at(1)[4].data);
+        assert_eq!(at(0)[4].data, at(59)[4].data);
+        // A red dot in the middle with the dark tile around it.
+        let icon = &at(0)[4];
+        assert_eq!(icon.width, 64);
+        let px = |x: i32, y: i32| {
             let i = ((y * icon.width + x) * 4) as usize;
-            icon.data[i + 1] > 150
-        }).count();
-        assert!(red(&bright[4]) > red(&dim[4]));
-        // Paused and idle do not pulse.
-        let paused_a = Tray { state: State::Paused, seconds: 0, pulse: true, countdown: None }.picture();
-        let paused_b = Tray { state: State::Paused, seconds: 0, pulse: false, countdown: None }.picture();
-        assert_eq!(paused_a[4].data, paused_b[4].data);
+            [icon.data[i + 1], icon.data[i + 2], icon.data[i + 3]]
+        };
+        let dot = px(32, 32);
+        assert!(dot[0] > 200 && dot[1] < 150, "dot was {dot:?}");
+        let tile = px(10, 32);
+        assert!(tile[0] < 80 && tile[1] < 80, "tile was {tile:?}");
+        // The corner brackets are there like on the other states (the top left one, red).
+        let bracket = px(15, 20);
+        assert!(bracket[0] > 180 && bracket[1] < 170, "bracket was {bracket:?}");
+        // Paused looks different from recording.
+        assert_ne!(Tray { state: State::Paused, seconds: 0, countdown: None }.picture()[4].data, icon.data);
     }
 
     /// A developer tool, not a check: writes every tray picture to the folder named by `HALVEX_TRAY_DUMP`.
@@ -355,9 +352,8 @@ mod tests {
             ::image::RgbaImage::from_raw(64, 64, rgba).unwrap().save(dir.join(format!("{name}.png"))).unwrap();
         };
         for n in 1..=10 {
-            save(format!("count-{n:02}"), Tray { state: State::Preparing, seconds: 0, pulse: true, countdown: Some(n) });
+            save(format!("count-{n:02}"), Tray { state: State::Preparing, seconds: 0, countdown: Some(n) });
         }
-        save("rec-bright".into(), Tray { state: State::Recording, seconds: 0, pulse: true, countdown: None });
-        save("rec-dim".into(), Tray { state: State::Recording, seconds: 0, pulse: false, countdown: None });
+        save("rec".into(), Tray { state: State::Recording, seconds: 0, countdown: None });
     }
 }

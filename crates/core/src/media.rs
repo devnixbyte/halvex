@@ -97,18 +97,15 @@ pub fn unique_output(source: &Path, suffix: &str, extension: &str) -> PathBuf {
 }
 
 fn container_of(path: &Path) -> Container {
-    match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
-        Some("mkv") => Container::Mkv,
-        Some("webm") => Container::Webm,
-        _ => Container::Mp4,
-    }
+    path.extension().and_then(|e| e.to_str()).and_then(Container::from_extension).unwrap_or(Container::Mp4)
 }
 
 /// Whether a video codec can be copied into a container as it is.
 fn can_copy(codec: &str, container: Container) -> bool {
     match container {
         Container::Mkv => true,
-        Container::Mp4 => matches!(codec, "h264" | "hevc" | "av1"),
+        Container::Mp4 | Container::Mov => matches!(codec, "h264" | "hevc" | "av1"),
+        Container::Ts => matches!(codec, "h264" | "hevc"),
         Container::Webm => matches!(codec, "vp9" | "av1" | "vp8"),
     }
 }
@@ -121,7 +118,7 @@ fn codecs(container: Container, crf: u32) -> Vec<OsString> {
             .map(|s| arg(*s))
             .chain([arg(crf.to_string()), arg("-c:a"), arg("libopus"), arg("-b:a"), arg("96k")])
             .collect(),
-        Container::Mp4 | Container::Mkv => ["-c:v", "libx264", "-preset", "medium", "-pix_fmt", "yuv420p", "-crf"]
+        Container::Mp4 | Container::Mkv | Container::Mov | Container::Ts => ["-c:v", "libx264", "-preset", "medium", "-pix_fmt", "yuv420p", "-crf"]
             .iter()
             .map(|s| arg(*s))
             .chain([arg(crf.to_string()), arg("-c:a"), arg("aac"), arg("-b:a"), arg("128k")])
@@ -180,7 +177,7 @@ pub fn plan(source: &Path, job: &Job, info: &MediaInfo) -> Result<Plan> {
                 args.extend([arg("-vf"), arg(format!("scale=-2:'min({max_height},ih)'"))]);
             }
             args.extend(codecs(*container, squeeze.crf(*container == Container::Webm)));
-            if *container == Container::Mp4 {
+            if matches!(*container, Container::Mp4 | Container::Mov) {
                 args.extend([arg("-movflags"), arg("+faststart")]);
             }
             (unique_output(source, job.suffix(), container.extension()), info.seconds)
@@ -189,10 +186,14 @@ pub fn plan(source: &Path, job: &Job, info: &MediaInfo) -> Result<Plan> {
             input(None, None, &mut args);
             if can_copy(&info.video_codec, *container) && *container != Container::Webm {
                 args.extend([arg("-c"), arg("copy")]);
+                // Apple players reject the default hev1 tag.
+                if info.video_codec == "hevc" && matches!(*container, Container::Mp4 | Container::Mov) {
+                    args.extend([arg("-tag:v"), arg("hvc1")]);
+                }
             } else {
                 args.extend(codecs(*container, Squeeze::High.crf(*container == Container::Webm)));
             }
-            if *container == Container::Mp4 {
+            if matches!(*container, Container::Mp4 | Container::Mov) {
                 args.extend([arg("-movflags"), arg("+faststart")]);
             }
             (unique_output(source, job.suffix(), container.extension()), info.seconds)
@@ -426,6 +427,31 @@ mod tests {
         assert_eq!(probe(&mkv).unwrap().video_codec, "h264", "the picture was copied, not remade");
         let webm = make(&source, &Job::Convert { container: Container::Webm });
         assert_eq!(probe(&webm).unwrap().video_codec, "vp9");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_quicktime_and_transport_stream_copies_keep_the_picture_and_play() {
+        if !have_ffmpeg() {
+            return;
+        }
+        let dir = scratch("mov-ts");
+        let source = clip(&dir, "Take.mp4");
+        for (container, name) in [(Container::Mov, "mov"), (Container::Ts, "ts")] {
+            let out = make(&source, &Job::Convert { container });
+            assert_eq!(out.extension().unwrap(), name);
+            let info = probe(&out).unwrap();
+            assert_eq!(info.video_codec, "h264", "{name}: the picture was copied");
+            assert!(info.has_audio, "{name}: the sound came along");
+            assert_eq!((info.width, info.height), (640, 360));
+            // A smaller copy in the same format is remade and still plays.
+            let small = make(&source, &Job::Compress { squeeze: Squeeze::Small, max_height: 180, container });
+            assert_eq!(probe(&small).unwrap().height, 180, "{name}");
+        }
+        // The file's ending says which format it is.
+        assert_eq!(container_of(Path::new("a/B.MOV")), Container::Mov);
+        assert_eq!(container_of(Path::new("a/b.ts")), Container::Ts);
+        assert_eq!(container_of(Path::new("a/b.unknown")), Container::Mp4);
         let _ = std::fs::remove_dir_all(dir);
     }
 

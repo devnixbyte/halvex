@@ -13,7 +13,7 @@ static RECEIVER: Mutex<Option<mpsc::UnboundedReceiver<Message>>> = Mutex::new(No
 pub fn init() {
     let (tx, rx) = mpsc::unbounded_channel();
     let _ = SENDER.set(tx);
-    *RECEIVER.lock().unwrap() = Some(rx);
+    *RECEIVER.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(rx);
 }
 
 /// Sends a message to the interface from any thread.
@@ -26,7 +26,7 @@ pub fn emit(message: Message) {
 pub fn subscription() -> Subscription<Message> {
     Subscription::run(|| {
         iced::stream::channel(64, async |mut out| {
-            let rx = RECEIVER.lock().unwrap().take();
+            let rx = RECEIVER.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
             let Some(mut rx) = rx else {
                 std::future::pending::<()>().await;
                 return;

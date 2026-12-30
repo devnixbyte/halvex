@@ -142,6 +142,14 @@ pub enum Msg {
     Open(PathBuf),
     Close,
     Play(PathBuf),
+    PlayTick,
+    PlayToggle,
+    PlaySeek(f64),
+    PlaySeekRelease,
+    PlayStop,
+    PlayFullscreen(bool),
+    /// Hand the file to the desktop's default player.
+    PlayExternal(PathBuf),
     Reveal(PathBuf),
     StartRename(PathBuf),
     RenameInput(String),
@@ -212,6 +220,7 @@ pub struct State {
     pub edit: Edit,
     pub running: Option<Running>,
     pub frames: Frames,
+    pub player: Option<crate::player::Player>,
     revision: u64,
 }
 
@@ -236,6 +245,7 @@ impl State {
             edit: Edit::default(),
             running: None,
             frames: Frames::default(),
+            player: None,
             revision: 0,
         }
     }
@@ -433,6 +443,7 @@ impl State {
                 let seconds = self.item(&path).and_then(|i| i.info.as_ref()).map_or(0.0, |m| m.seconds);
                 self.edit = Edit { end: seconds, container: container_of(&path), ..Edit::default() };
                 self.frames = Frames::default();
+                self.player = None;
                 self.tag_input.clear();
                 self.open = Some(path.clone());
                 if seconds > 0.0 {
@@ -440,11 +451,54 @@ impl State {
                 }
             }
             Msg::Close => {
+                self.player = None;
                 self.open = None;
                 self.rename = None;
                 self.confirm_delete = None;
             }
-            Msg::Play(path) => notify::open(&path),
+            Msg::Play(path) => {
+                let seconds = self.item(&path).and_then(|i| i.info.as_ref()).map_or(0.0, |m| m.seconds);
+                match crate::player::Player::open(&path, seconds) {
+                    Ok(p) => {
+                        self.open = Some(path);
+                        self.player = Some(p);
+                    }
+                    Err(e) => {
+                        tracing::warn!("in-app playback failed, using the default player: {e}");
+                        notify::open(&path);
+                    }
+                }
+            }
+            Msg::PlayTick => {
+                if let Some(p) = &mut self.player {
+                    p.tick();
+                }
+            }
+            Msg::PlayToggle => {
+                if let Some(p) = &mut self.player {
+                    p.toggle();
+                }
+            }
+            Msg::PlaySeek(v) => {
+                if let Some(p) = &mut self.player {
+                    p.scrubbing = true;
+                    p.position = v;
+                }
+            }
+            Msg::PlaySeekRelease => {
+                if let Some(p) = &mut self.player {
+                    let to = p.position;
+                    p.scrubbing = false;
+                    p.seek(to);
+                }
+            }
+            Msg::PlayStop => self.player = None,
+            Msg::PlayFullscreen(on) => {
+                if let Some(p) = &mut self.player {
+                    p.set_fullscreen(on);
+                }
+            }
+            Msg::PlayExternal(path) => notify::open(&path),
             Msg::Reveal(path) => {
                 if let Some(dir) = path.parent() {
                     notify::open(dir);
@@ -636,11 +690,7 @@ fn thumbnail(path: &std::path::Path) -> Option<image::Handle> {
 }
 
 fn container_of(path: &Path) -> Container {
-    match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
-        Some("mkv") => Container::Mkv,
-        Some("webm") => Container::Webm,
-        _ => Container::Mp4,
-    }
+    path.extension().and_then(|e| e.to_str()).and_then(Container::from_extension).unwrap_or(Container::Mp4)
 }
 
 #[cfg(test)]

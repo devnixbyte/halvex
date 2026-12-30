@@ -19,9 +19,10 @@ fn slug() -> String {
     REPOSITORY.trim_end_matches('/').rsplitn(3, '/').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/")
 }
 
-/// The address asked. `HALVEX_UPDATE_URL` replaces it, which is how the check is tested without a network.
+/// The address asked. In a debug build `HALVEX_UPDATE_URL` replaces it, which is how the check is tested without a
+/// network; a release build always asks the project's own repository.
 pub fn release_url() -> String {
-    std::env::var("HALVEX_UPDATE_URL").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| format!("https://api.github.com/repos/{}/releases/latest", slug()))
+    std::env::var("HALVEX_UPDATE_URL").ok().filter(|u| cfg!(debug_assertions) && !u.is_empty()).unwrap_or_else(|| format!("https://api.github.com/repos/{}/releases/latest", slug()))
 }
 
 /// `v1.2.3`, `1.2` or `1.2.3-beta` as numbers.

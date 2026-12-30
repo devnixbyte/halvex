@@ -126,6 +126,9 @@ pub fn format_date(time: std::time::SystemTime) -> String {
 /// The main window: a sidebar, the current page, and whatever floats above them.
 pub fn main(app: &App) -> Element<'_, Message> {
     let l = app.look;
+    if let Some(p) = app.library.player.as_ref().filter(|p| p.fullscreen) {
+        return library::player_view(app, p);
+    }
     let frame = responsive(move |size| {
         let compact = size.width < 760.0;
         let content: Element<'_, Message> = match app.page {
@@ -162,6 +165,9 @@ pub fn main(app: &App) -> Element<'_, Message> {
         .max_width(560);
         layers.push(container(body).center_x(Length::Fill).align_bottom(Length::Fill).padding(iced::Padding { bottom: 104.0, ..Default::default() }).into());
     }
+    if app.monitor_menu {
+        layers.push(monitor_menu(app));
+    }
     if let Some(message) = &app.error {
         let card = container(
             column![
@@ -178,6 +184,52 @@ pub fn main(app: &App) -> Element<'_, Message> {
     }
     let _ = ToastKind::Info;
     stack(layers).into()
+}
+
+/// The monitors connected right now, to pick one from. It is read live, so it shows whatever is there.
+fn monitor_menu(app: &App) -> Element<'_, Message> {
+    let l = app.look;
+    let s = &app.settings;
+    let chosen = s.chosen_monitor(&app.outputs).map(|o| o.name.as_str());
+    let mut list = column![].spacing(8);
+    for o in &app.outputs {
+        let hz = o.refresh_hz.map_or_else(String::new, |hz| format!(" · {hz:.0} Hz"));
+        let model = o.description.trim();
+        let detail = if model.is_empty() { format!("{}×{}{hz}", o.width, o.height) } else { format!("{model} · {}×{}{hz}", o.width, o.height) };
+        list = list.push(
+            button(column![l.body(o.name.clone()).font(crate::style::semibold()), l.caption(detail)].spacing(2))
+                .width(Length::Fill)
+                .padding([10, 14])
+                .style(l.tile(chosen == Some(o.name.as_str())))
+                .on_press(Message::PickMonitor(o.name.clone())),
+        );
+    }
+    if app.outputs.is_empty() {
+        list = list.push(l.secondary_text("No monitor was found"));
+    }
+    if app.outputs.len() > 1 {
+        list = list.push(
+            button(column![l.body("Ask each time").font(crate::style::semibold()), l.caption("Choose in the share dialog when recording")].spacing(2))
+                .width(Length::Fill)
+                .padding([10, 14])
+                .style(l.tile(chosen.is_none()))
+                .on_press(Message::PickMonitor(String::new())),
+        );
+    }
+    let mut card = column![l.heading("Choose a monitor"), list].spacing(14);
+    if !s.monitor.is_empty() && !app.outputs.iter().any(|o| o.name == s.monitor) {
+        // The saved choice is switched off or unplugged: say what is used instead.
+        card = card.push(l.caption(match chosen {
+            Some(name) => format!("{} is not connected; recording {name}", s.monitor),
+            None => format!("{} is not connected; you will be asked which monitor to record", s.monitor),
+        }));
+    }
+    card = card.push(container(action(&l, None, "Close", Kind::Secondary, Some(Message::MonitorMenu(false)))).align_right(Length::Fill));
+    let body = container(card).padding(22).width(420).style(l.raised());
+    // Clicking outside the card closes it.
+    iced::widget::mouse_area(container(iced::widget::opaque(body)).center(Length::Fill).style(l.scrim()))
+        .on_press(Message::MonitorMenu(false))
+        .into()
 }
 
 fn sidebar(app: &App, compact: bool) -> Element<'_, Message> {

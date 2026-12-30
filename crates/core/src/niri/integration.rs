@@ -11,19 +11,39 @@ const INCLUDE: &str = "include \"halvex.kdl\"";
 const LEGACY_FILE: &str = "nirirec.kdl";
 const LEGACY_INCLUDE: &str = "include \"nirirec.kdl\"";
 
-/// How the keybinds start Halvex. niri runs `spawn` with the PATH it was started with, which often
-/// lacks `~/.local/bin`, so a user install gets its full path.
-fn program() -> String {
-    let on_system_path = ["/usr/local/bin", "/usr/bin"].iter().any(|d| std::path::Path::new(d).join("halvex").exists());
-    if !on_system_path {
-        if let Some(home) = dirs::home_dir() {
-            let local = home.join(".local/bin/halvex");
-            if local.exists() {
-                return local.display().to_string();
-            }
-        }
+/// How the keybinds start Halvex.
+#[derive(Debug, PartialEq, Eq)]
+enum Launch {
+    /// Found on niri's PATH, so the bare name works.
+    Name,
+    /// Installed under the user's home (`~/.local/bin`), which niri's PATH often lacks. Written with `$HOME` and not
+    /// the real path, so the file holds no user name and still works if it is copied to another account.
+    Home(String),
+}
+
+fn launch_with(system_install: bool, local_install: Option<&std::path::Path>, home: Option<&std::path::Path>) -> Launch {
+    if system_install {
+        return Launch::Name;
     }
-    "halvex".to_string()
+    match (local_install, home) {
+        (Some(local), Some(home)) => local.strip_prefix(home).map_or(Launch::Name, |rest| Launch::Home(rest.display().to_string())),
+        _ => Launch::Name,
+    }
+}
+
+fn launch() -> Launch {
+    let system_install = ["/usr/local/bin", "/usr/bin"].iter().any(|d| std::path::Path::new(d).join("halvex").exists());
+    let home = dirs::home_dir();
+    let local = home.as_ref().map(|h| h.join(".local/bin/halvex")).filter(|p| p.exists());
+    launch_with(system_install, local.as_deref(), home.as_deref())
+}
+
+/// The niri action that runs `halvex <argument>`.
+fn spawn_action(launch: &Launch, argument: &str) -> String {
+    match launch {
+        Launch::Name => format!("spawn \"halvex\" \"{argument}\""),
+        Launch::Home(rest) => format!("spawn-sh \"\\\"$HOME/{rest}\\\" {argument}\""),
+    }
 }
 
 /// Window rules, layer rules and keybinds for the current settings.
@@ -37,11 +57,12 @@ pub fn config_snippet(settings: &Settings) -> String {
          window-rule {\n    match app-id=r#\"^dev\\.halvex\\.Halvex$\"#\n    \
          default-column-width { proportion 0.66667; }\n}\n\nbinds {\n",
     );
-    let program = program();
+    let launch = launch();
     for (action, title, _) in SHORTCUT_ACTIONS {
         if let Some(keys) = settings.shortcuts.get(action) {
             s.push_str(&format!(
-                "    {keys} hotkey-overlay-title=\"{title}\" {{ spawn \"{program}\" \"{action}\"; }}\n"
+                "    {keys} hotkey-overlay-title=\"{title}\" {{ {}; }}\n",
+                spawn_action(&launch, action)
             ));
         }
     }
@@ -138,9 +159,27 @@ mod tests {
     #[test]
     fn every_shortcut_starts_the_program_with_its_action() {
         let snippet = config_snippet(&Settings::default());
-        let prog = program();
+        let launch = launch();
         for (action, _, _) in SHORTCUT_ACTIONS {
-            assert!(snippet.contains(&format!("spawn \"{prog}\" \"{action}\"")), "missing {action}");
+            assert!(snippet.contains(&spawn_action(&launch, action)), "missing {action}");
         }
+    }
+
+    #[test]
+    fn a_home_install_is_written_with_home_and_never_with_the_user_name() {
+        use std::path::Path;
+        let home = Path::new("/home/someone");
+        let local = home.join(".local/bin/halvex");
+        // Installed for the system: the plain name. Only under the home folder: $HOME.
+        assert_eq!(launch_with(true, Some(&local), Some(home)), Launch::Name);
+        assert_eq!(launch_with(false, None, Some(home)), Launch::Name);
+        let launch = launch_with(false, Some(&local), Some(home));
+        assert_eq!(launch, Launch::Home(".local/bin/halvex".into()));
+        let line = spawn_action(&launch, "toggle");
+        assert_eq!(line, r#"spawn-sh "\"$HOME/.local/bin/halvex\" toggle""#);
+        assert!(!line.contains("someone"));
+        assert_eq!(spawn_action(&Launch::Name, "toggle"), r#"spawn "halvex" "toggle""#);
+        // A program somewhere else than the home folder cannot be written with $HOME.
+        assert_eq!(launch_with(false, Some(Path::new("/opt/halvex")), Some(home)), Launch::Name);
     }
 }

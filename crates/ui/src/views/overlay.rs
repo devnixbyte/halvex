@@ -64,11 +64,7 @@ pub fn spot(settings: &Settings, plan: &RecordingPlan, outputs: &[Output]) -> Op
         return Some(Spot { corner, output: None });
     }
     if matches!(settings.source, Source::Monitor | Source::Region) {
-        let recorded = if !settings.monitor.is_empty() {
-            Some(settings.monitor.as_str())
-        } else {
-            (outputs.len() == 1).then(|| outputs[0].name.as_str())
-        };
+        let recorded = settings.chosen_monitor(outputs).map(|o| o.name.as_str());
         if let Some(other) = recorded.and_then(|r| outputs.iter().find(|o| o.name != r)) {
             return Some(Spot { corner: settings.panel_corner, output: Some(other.name.clone()) });
         }
@@ -81,11 +77,7 @@ pub fn placement(settings: &Settings, plan: &RecordingPlan, outputs: &[Output]) 
     match settings.source {
         Source::Window => Some(settings.panel_corner),
         Source::Region => {
-            let output = if settings.monitor.is_empty() {
-                (outputs.len() == 1).then(|| outputs.first()).flatten()
-            } else {
-                outputs.iter().find(|o| o.name == settings.monitor)
-            }?;
+            let output = settings.chosen_monitor(outputs)?;
             let crop = plan.crop?;
             let scale = if output.scale > 0.0 { output.scale } else { 1.0 };
             let logical = |v: u32| (f64::from(v) / scale).round() as i64;

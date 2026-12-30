@@ -1,6 +1,7 @@
 //! Persistent, validated user settings (`~/.config/halvex/settings.toml`).
 
 use serde::{Deserialize, Serialize};
+use crate::niri::Output;
 use std::{collections::BTreeMap, fs, io, path::PathBuf};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,16 +32,53 @@ pub enum Container {
     Mp4,
     Mkv,
     Webm,
+    /// QuickTime: what Apple's editors and many cameras use.
+    Mov,
+    /// MPEG transport stream: made of small independent packets, so a cut-off file still plays.
+    Ts,
 }
 
 impl Container {
+    /// Every format, in the order they are offered.
+    pub const ALL: [Container; 5] = [Container::Mp4, Container::Mkv, Container::Webm, Container::Mov, Container::Ts];
+
     pub fn extension(self) -> &'static str {
         match self {
             Container::Mp4 => "mp4",
             Container::Mkv => "mkv",
             Container::Webm => "webm",
+            Container::Mov => "mov",
+            Container::Ts => "ts",
         }
     }
+
+    /// The short name shown on buttons.
+    pub fn label(self) -> &'static str {
+        match self {
+            Container::Mp4 => "MP4",
+            Container::Mkv => "MKV",
+            Container::Webm => "WebM",
+            Container::Mov => "MOV",
+            Container::Ts => "TS",
+        }
+    }
+
+    /// The format a file name's ending stands for, if it is one of ours.
+    pub fn from_extension(extension: &str) -> Option<Container> {
+        Container::ALL.into_iter().find(|c| c.extension().eq_ignore_ascii_case(extension))
+    }
+}
+
+/// Frame rates offered when the screen can show them. (Any other rate is only used by "Match screen".)
+pub const FRAME_RATES: [u32; 8] = [24, 30, 60, 90, 120, 144, 165, 240];
+
+/// The frame rates worth offering for a screen that refreshes `max_hz` times a second: the ones it can
+/// actually show, and always 24, 30 and 60. With no screen information, the usual four.
+pub fn frame_rate_options(max_hz: Option<f64>) -> Vec<u32> {
+    let Some(max) = max_hz.filter(|h| *h > 0.0) else {
+        return vec![24, 30, 60, 144];
+    };
+    FRAME_RATES.into_iter().filter(|r| matches!(*r, 24 | 30 | 60) || f64::from(*r) <= max + 0.5).collect()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,6 +271,8 @@ pub struct Settings {
     /// Output height in pixels; 0 keeps the source size.
     pub height: u32,
     pub fps: u32,
+    /// Record at the refresh rate of the screen instead of `fps`.
+    pub fps_auto: bool,
     pub container: Container,
     /// Encoder element name, or "auto".
     pub encoder: String,
@@ -286,6 +326,7 @@ impl Default for Settings {
             camera_corner: Corner::default(),
             height: 0,
             fps: 60,
+            fps_auto: false,
             container: Container::default(),
             encoder: "auto".into(),
             quality: Quality::default(),
@@ -395,13 +436,59 @@ impl Settings {
         fs::rename(tmp, path)
     }
 
+    /// The monitor a one-monitor recording is about, among those connected now.
+    ///
+    /// The saved choice if it is connected. A saved monitor that is switched off or unplugged (a laptop panel
+    /// with the lid closed, say) does not leave the person stuck with it: the only connected monitor is used,
+    /// and with several the share dialog asks (`None`).
+    pub fn chosen_monitor<'a>(&self, outputs: &'a [Output]) -> Option<&'a Output> {
+        outputs
+            .iter()
+            .find(|o| !self.monitor.is_empty() && o.name == self.monitor)
+            .or_else(|| if let [only] = outputs { Some(only) } else { None })
+    }
+
+    /// The frame rate a recording will use: the chosen one, or with "Match screen" the refresh rate of the screen
+    /// being recorded (the fastest of all monitors when it is not one in particular), as a whole number.
+    pub fn effective_fps(&self, outputs: &[Output]) -> u32 {
+        if !self.fps_auto {
+            return self.fps;
+        }
+        let one = if matches!(self.source, Source::Monitor | Source::Region) { self.chosen_monitor(outputs) } else { None };
+        let hz = outputs
+            .iter()
+            .filter(|o| one.is_none_or(|m| m.name == o.name))
+            .filter_map(|o| o.refresh_hz)
+            .fold(None, |best: Option<f64>, hz| Some(best.map_or(hz, |b| b.max(hz))));
+        hz.map_or(60, |h| (h.round() as u32).clamp(10, 240))
+    }
+
+    /// A line under the frame rate setting: what the screen does, and a warning when the choice is above it.
+    pub fn rate_hint(&self, outputs: &[Output]) -> String {
+        let rates: Vec<(String, f64)> = outputs.iter().filter_map(|o| Some((o.name.clone(), o.refresh_hz?))).collect();
+        let max = rates.iter().map(|r| r.1).fold(0.0, f64::max);
+        let mut text = match rates.as_slice() {
+            [] => "Your screen's refresh rate could not be read".to_string(),
+            [(_, hz)] => format!("Your screen refreshes {hz:.0} times a second"),
+            many => format!("Your screens: {}", many.iter().map(|(n, hz)| format!("{n} {hz:.0} Hz")).collect::<Vec<_>>().join(", ")),
+        };
+        if self.fps_auto {
+            text.push_str(&format!(" · recording at {} fps", self.effective_fps(outputs)));
+        } else if max > 0.0 && f64::from(self.fps) > max + 0.5 {
+            text.push_str(&format!(" · {} fps is more than it shows, so frames repeat", self.fps));
+        } else if self.fps > 60 {
+            text.push_str(" · above 60, Automatic prefers the software or NVIDIA encoder");
+        }
+        text
+    }
+
     /// Forces every value into a supported range.
     pub fn validate(&mut self) {
         self.audio_offset_ms = self.audio_offset_ms.clamp(-500, 500);
         self.appearance.validate();
         self.retention.max_age_days = self.retention.max_age_days.min(3650);
         self.retention.max_total_gb = self.retention.max_total_gb.min(100_000);
-        if ![24, 30, 60, 144].contains(&self.fps) {
+        if !FRAME_RATES.contains(&self.fps) {
             self.fps = 60;
         }
         if ![0, 480, 720, 1080, 1440, 2160].contains(&self.height) {
@@ -460,6 +547,107 @@ pub fn valid_shortcut(s: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_rates_offered_follow_the_screen() {
+        // A 144 Hz screen can show 24 up to 144, and not the rates above it.
+        assert_eq!(frame_rate_options(Some(144.0)), [24, 30, 60, 90, 120, 144]);
+        // 59.94 Hz still offers 60; a 60 Hz screen offers nothing faster.
+        assert_eq!(frame_rate_options(Some(59.94)), [24, 30, 60]);
+        assert_eq!(frame_rate_options(Some(240.0)), FRAME_RATES);
+        // A very slow or unknown screen still keeps the basics.
+        assert_eq!(frame_rate_options(Some(30.0)), [24, 30, 60]);
+        assert_eq!(frame_rate_options(None), [24, 30, 60, 144]);
+    }
+
+    fn screen(name: &str, x: i32, hz: Option<f64>) -> Output {
+        Output { name: name.into(), description: String::new(), x, y: 0, width: 1920, height: 1080, scale: 1.0, refresh_hz: hz }
+    }
+
+    #[test]
+    fn match_screen_uses_the_refresh_rate_of_what_is_recorded() {
+        let screens = [screen("eDP-1", 0, Some(143.98)), screen("HDMI-A-1", 1920, Some(59.94))];
+        let mut s = Settings { fps: 30, fps_auto: false, ..Settings::default() };
+        // Not matching: the chosen rate, whatever the screen does.
+        assert_eq!(s.effective_fps(&screens), 30);
+        s.fps_auto = true;
+        // No monitor chosen: the fastest of them.
+        assert_eq!(s.effective_fps(&screens), 144);
+        // One monitor chosen: its own rate.
+        s.source = Source::Monitor;
+        s.monitor = "HDMI-A-1".into();
+        assert_eq!(s.effective_fps(&screens), 60);
+        // A monitor that is not connected: the share dialog decides, so the fastest. Screens that cannot be read: 60.
+        s.monitor = "gone".into();
+        assert_eq!(s.effective_fps(&screens), 144);
+        assert_eq!(s.effective_fps(&[]), 60);
+        assert_eq!(s.effective_fps(&[screen("X", 0, None)]), 60);
+        // Whole monitors together use the fastest, even with one named.
+        s.source = Source::Display;
+        assert_eq!(s.effective_fps(&screens), 144);
+    }
+
+    #[test]
+    fn a_monitor_that_is_not_connected_does_not_leave_you_stuck() {
+        let two = [screen("eDP-1", 0, Some(60.0)), screen("HDMI-A-1", 1920, Some(144.0))];
+        let only_hdmi = [screen("HDMI-A-1", 0, Some(144.0))];
+        let mut s = Settings::default();
+        // Nothing chosen: one connected monitor is that one; with two the share dialog asks.
+        assert_eq!(s.chosen_monitor(&only_hdmi).map(|o| o.name.as_str()), Some("HDMI-A-1"));
+        assert!(s.chosen_monitor(&two).is_none());
+        // A connected choice is kept.
+        s.monitor = "HDMI-A-1".into();
+        assert_eq!(s.chosen_monitor(&two).map(|o| o.name.as_str()), Some("HDMI-A-1"));
+        // The laptop panel is off and was the saved choice: the Alienware is used, not an error.
+        s.monitor = "eDP-1".into();
+        assert_eq!(s.chosen_monitor(&only_hdmi).map(|o| o.name.as_str()), Some("HDMI-A-1"));
+        // With two connected and the saved one missing, ask.
+        s.monitor = "DP-9".into();
+        assert!(s.chosen_monitor(&two).is_none());
+        assert!(s.chosen_monitor(&[]).is_none());
+    }
+
+    #[test]
+    fn the_hint_names_the_screen_and_warns_about_too_high_a_rate() {
+        let one = [screen("eDP-1", 0, Some(60.0))];
+        let mut s = Settings { fps: 30, ..Settings::default() };
+        assert_eq!(s.rate_hint(&one), "Your screen refreshes 60 times a second");
+        s.fps = 144;
+        assert!(s.rate_hint(&one).contains("144 fps is more than it shows"));
+        s.fps_auto = true;
+        assert!(s.rate_hint(&one).contains("recording at 60 fps"));
+        assert!(s.rate_hint(&[]).contains("could not be read"));
+        let two = [screen("A", 0, Some(144.0)), screen("B", 1920, Some(60.0))];
+        s.fps_auto = false;
+        s.fps = 120;
+        assert!(s.rate_hint(&two).contains("A 144 Hz, B 60 Hz"));
+        assert!(s.rate_hint(&two).contains("Automatic prefers the software or NVIDIA"));
+    }
+
+    #[test]
+    fn every_format_has_its_own_name_and_ending_and_is_found_again() {
+        let endings: Vec<&str> = Container::ALL.iter().map(|c| c.extension()).collect();
+        assert_eq!(endings, ["mp4", "mkv", "webm", "mov", "ts"]);
+        for c in Container::ALL {
+            assert_eq!(Container::from_extension(c.extension()), Some(c));
+            assert_eq!(Container::from_extension(&c.extension().to_uppercase()), Some(c));
+            assert!(!c.label().is_empty());
+        }
+        assert_eq!(Container::from_extension("avi"), None);
+    }
+
+    #[test]
+    fn settings_from_before_match_screen_still_load_and_the_new_choices_are_kept() {
+        let old: Settings = toml::from_str("fps = 144\ncontainer = \"mkv\"\n").unwrap();
+        assert_eq!((old.fps, old.fps_auto, old.container), (144, false, Container::Mkv));
+        let mut new: Settings = toml::from_str("fps = 90\nfps_auto = true\ncontainer = \"mov\"\n").unwrap();
+        new.validate();
+        assert_eq!((new.fps, new.fps_auto, new.container), (90, true, Container::Mov));
+        let ts: Settings = toml::from_str("container = \"ts\"").unwrap();
+        assert_eq!(ts.container, Container::Ts);
+    }
+
     #[test]
     fn settings_travel_without_machine_specific_parts_and_come_back_in_range() {
         let mut mine = Settings::default();
@@ -505,8 +693,6 @@ mod tests {
         assert!(!migrate_settings(&dir.join("none.toml"), &dir.join("other/settings.toml")));
         let _ = fs::remove_dir_all(dir);
     }
-
-    use super::*;
 
     #[test]
     fn roundtrip_and_validation() {

@@ -3,9 +3,9 @@
 pkgname=halvex
 pkgver=0.1.0
 pkgrel=1
-pkgdesc='Native Wayland screen recorder for the niri compositor (iced, PipeWire, GStreamer)'
+pkgdesc='Native Wayland screen recorder and screenshot tool for niri and KDE Plasma (iced, PipeWire, GStreamer)'
 arch=('x86_64' 'aarch64')
-url='https://example.invalid/halvex'
+url='https://github.com/devnixbyte/halvex'
 license=('GPL-3.0-or-later')
 depends=(
   'vulkan-icd-loader' 'libxkbcommon'
@@ -57,4 +57,5 @@ package() {
   install -Dm644 data/dev.halvex.Halvex.svg \
     "$pkgdir/usr/share/icons/hicolor/scalable/apps/dev.halvex.Halvex.svg"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

@@ -1,7 +1,7 @@
 //! Command-line harness for the recording engine.
 //!
 //! rec <test|monitor|window|region|display> <seconds> <out-dir> [options]
-//!   --mic --system --no-audio --tone  --pause A:B  --mute A:B  --format mp4|mkv|webm
+//!   --mic --system --no-audio --tone --tone-delay MS  --pause A:B  --mute A:B  --format mp4|mkv|webm
 //!   --encoder ID --quality low|balanced|high|lossless --fps N --height N
 //!   --region OUTPUT,X,Y,W,H --mic-device NAME --system-device NAME --camera
 //!   --token-file PATH
@@ -36,7 +36,7 @@ fn main() -> anyhow::Result<()> {
         filename_template: "{source} {time}".into(),
         ..Default::default()
     };
-    let (mut pause, mut mute, mut region, mut tone, mut token_file) = (None, None, None, false, None);
+    let (mut pause, mut mute, mut region, mut tone, mut token_file, mut tone_delay) = (None, None, None, false, None, 0u32);
     let mut rest = args.iter().skip(3);
     while let Some(flag) = rest.next() {
         let mut value = || rest.next().cloned().unwrap_or_default();
@@ -44,6 +44,7 @@ fn main() -> anyhow::Result<()> {
             "--mic" => s.record_mic = true,
             "--system" => s.record_system = true,
             "--tone" => tone = true,
+            "--tone-delay" => tone_delay = value().parse()?,
             "--camera" => s.camera = true,
             "--pause" => pause = range(&value()),
             "--mute" => mute = range(&value()),
@@ -113,6 +114,7 @@ fn main() -> anyhow::Result<()> {
             audio.push(AudioInput {
                 kind: AudioKind::Test,
                 device: "tone".into(),
+                delay_ms: tone_delay,
             });
         }
         let place = Rect {

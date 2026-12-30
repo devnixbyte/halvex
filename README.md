@@ -34,10 +34,14 @@ Desktop Portal, and encoding is done by GStreamer.
 - **Any source**: one monitor, all monitors, a window or a drag-selected region.
 - **Sound**: microphone, system audio or both, with live level meters, an A/V offset trim, and a **test** that shows you the
   level and a spectrum before you record.
-- **Codecs and containers**: H.264, H.265, AV1 and VP9 in MP4, MKV or WebM. Hardware encoders (VA-API, NVENC) are
-  found by actually encoding a few frames, with software as the fallback.
-- **Frame rates** of 24, 30, 60 and 144, with a countdown, pause and resume, and automatic recovery of a recording
-  that was cut short by a crash.
+- **Codecs and containers**: H.264, H.265, AV1 and VP9 in **MP4, MKV, WebM, MOV** (QuickTime) or **TS** (a transport
+  stream that still plays if it is cut off). WebM takes VP9 or AV1; MOV and TS take H.264 or H.265. The Library's
+  "change the format" tool offers the same five. Hardware encoders (VA-API, NVENC) are found by actually encoding a few
+  frames, with software as the fallback.
+- **Frame rate that fits your screen**: Halvex reads the refresh rate of your monitors and offers the rates between 24
+  and what the screen can show (up to 240), or **Match screen** to record at the screen's own rate (the monitor you
+  picked, or the fastest one). It tells you when a chosen rate is more than the screen shows. A countdown, pause and
+  resume, and automatic recovery of a recording that was cut short by a crash come with it.
 - **Out of the picture**: the control panel (optional) is placed where the video cannot contain it, outside a recorded
   region, on a second monitor, or while you record a window. Nothing about Halvex is in your recording unless you ask.
 - **A tray icon that tells you what is going on**: a steady red dot in the same corner-bracket frame as the other states while recording (nothing blinks), the countdown number, the elapsed time
@@ -59,7 +63,9 @@ Desktop Portal, and encoding is done by GStreamer.
 
 ### Library
 
-- Thumbnails, search, sort, grid or list, rename, playback, and recovery of unfinished recordings.
+- Thumbnails, search, sort, grid or list, rename, and recovery of unfinished recordings.
+- **Plays videos inside the app**, with a seek bar, pause (Space) and **full screen** (F, double-click or the button; Esc
+  leaves). "Open externally" still hands the file to your default player.
 - **Favourites and tags**, with filter chips.
 - **Edit and export** with `ffmpeg`, without touching the original:
   cut a piece (on the exact frame, or instantly), make a **GIF**, make a **smaller copy**, or change the **format**.
@@ -165,7 +171,8 @@ everywhere: the ScreenCast portal and PipeWire.
 **Where it stands.** niri is what this was built and used on. On KDE Plasma 6.8 the interface, the monitor list, the window
 buttons and the screen-frame handling have been run for real. Screenshots through `spectacle`, the shortcut registration and a
 full recording through KDE's picker have **not yet been confirmed on a second machine**, and other desktops fall back to the
-KDE behaviour for monitor lists and may not work.
+KDE behaviour for monitor lists and may not work. The in-app player and its full-screen mode are the same code on both
+desktops; they have been tried on niri first.
 
 <details>
 <summary><b>niri notes</b></summary>
@@ -226,8 +233,9 @@ While recording, the file is `<name>.partial.mkv`. When you stop, it is turned i
 
 - Needs VA-API on the compositor GPU for the DMA-BUF import (niri).
 - Lossless quality is x264 only (4:4:4).
-- Above 60 fps the VA-API encoders are skipped, because on the tested AMD iGPU the VA compositor delivered only about 60 fps.
-  NVENC or x264 are used instead, and both delivered a true 144 fps.
+- Above 60 fps, "Automatic" skips the VA-API encoders, because on the one AMD iGPU this was measured on, the VA compositor
+  delivered only about 60 fps. NVENC or x264 are used instead, and both delivered a true 144 fps. Other GPUs may do better:
+  choose a VA-API encoder by hand in Settings → Video and it is used at any rate.
 - The region crop is fixed to the monitor size at the start.
 - Multi-monitor capture and the second-monitor control panel are implemented and tested in code but have not been tried with
   two real monitors.

@@ -137,6 +137,21 @@ fn gate(element: &gst::Element, shared: &Arc<Shared>, video: bool, shift_ns: i64
     Ok(())
 }
 
+/// Moves every buffer entering `element` later by `shift_ns`.
+fn delay(element: &gst::Element, shift_ns: i64) -> Result<()> {
+    let pad = element.static_pad("sink").context("element has no sink pad")?;
+    pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+        if let Some(buffer) = info.buffer_mut() {
+            if let Some(pts) = buffer.pts() {
+                let buffer = buffer.make_mut();
+                buffer.set_pts(pts + gst::ClockTime::from_nseconds(shift_ns.unsigned_abs()));
+            }
+        }
+        gst::PadProbeReturn::Ok
+    });
+    Ok(())
+}
+
 fn count(element: &gst::Element, pad: &str, f: impl Fn() + Send + Sync + 'static) -> Result<()> {
     element
         .static_pad(pad)
@@ -157,6 +172,11 @@ fn instrument(pipeline: &gst::Pipeline, plan: &RecordingPlan, shared: &Arc<Share
     gate(&element("vgate")?, shared, true, 0)?;
     if !plan.audio.is_empty() {
         gate(&element("agate")?, shared, false, i64::from(plan.audio_offset_ms) * 1_000_000)?;
+    }
+    for (i, input) in plan.audio.iter().enumerate() {
+        if input.delay_ms > 0 {
+            delay(&element(&format!("vol{i}"))?, i64::from(input.delay_ms) * 1_000_000)?;
+        }
     }
     let s = shared.clone();
     count(&element("vq")?, "sink", move || {

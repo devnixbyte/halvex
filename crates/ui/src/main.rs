@@ -5,6 +5,8 @@ mod cli;
 mod ext;
 mod icons;
 mod keys;
+mod player;
+mod video;
 mod library;
 mod notify;
 mod palette;
@@ -35,10 +37,24 @@ fn tune_graphics() {
     }
 }
 
+/// Where Vulkan drivers are described: the data folders the desktop standards name (`XDG_DATA_DIRS`, which defaults to
+/// `/usr/local/share:/usr/share`, and the user's own `XDG_DATA_HOME`), plus `/etc`.
+fn vulkan_dirs(data_dirs: Option<&str>, data_home: Option<&str>, home: Option<&str>) -> Vec<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let system = data_dirs.filter(|d| !d.is_empty()).unwrap_or("/usr/local/share:/usr/share");
+    let mut dirs: Vec<PathBuf> = system.split(':').filter(|d| !d.is_empty()).map(|d| PathBuf::from(d).join("vulkan/icd.d")).collect();
+    dirs.push(PathBuf::from("/etc/vulkan/icd.d"));
+    match (data_home.filter(|d| !d.is_empty()), home) {
+        (Some(data_home), _) => dirs.push(PathBuf::from(data_home).join("vulkan/icd.d")),
+        (None, Some(home)) => dirs.push(PathBuf::from(home).join(".local/share/vulkan/icd.d")),
+        (None, None) => {}
+    }
+    dirs
+}
+
 fn vulkan_installed() -> bool {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    let mut dirs = vec![std::path::PathBuf::from("/usr/share/vulkan/icd.d"), std::path::PathBuf::from("/etc/vulkan/icd.d")];
-    dirs.extend(home.map(|h| h.join(".local/share/vulkan/icd.d")));
+    let var = |k: &str| std::env::var(k).ok();
+    let dirs = vulkan_dirs(var("XDG_DATA_DIRS").as_deref(), var("XDG_DATA_HOME").as_deref(), var("HOME").as_deref());
     dirs.iter().any(|d| {
         std::fs::read_dir(d).is_ok_and(|mut e| e.any(|f| f.is_ok_and(|f| f.path().extension().is_some_and(|x| x == "json"))))
     })
@@ -103,5 +119,25 @@ fn main() -> ExitCode {
             eprintln!("the interface stopped: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn vulkan_drivers_are_looked_for_in_the_standard_data_folders() {
+        let dirs = vulkan_dirs(Some("/opt/x:/usr/share"), Some("/data"), Some("/home/a"));
+        assert_eq!(
+            dirs,
+            [PathBuf::from("/opt/x/vulkan/icd.d"), PathBuf::from("/usr/share/vulkan/icd.d"), PathBuf::from("/etc/vulkan/icd.d"), PathBuf::from("/data/vulkan/icd.d")]
+        );
+        // Unset: the standard defaults, and the user's own folder under their home.
+        let dirs = vulkan_dirs(None, None, Some("/home/a"));
+        assert!(dirs.contains(&PathBuf::from("/usr/local/share/vulkan/icd.d")) && dirs.contains(&PathBuf::from("/usr/share/vulkan/icd.d")));
+        assert!(dirs.contains(&PathBuf::from("/home/a/.local/share/vulkan/icd.d")));
+        assert!(!vulkan_dirs(Some(""), Some(""), None).is_empty());
     }
 }

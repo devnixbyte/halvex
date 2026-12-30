@@ -347,6 +347,8 @@ pub enum ToplevelRequest {
     Minimize,
     /// Maximize, or go back if the window is maximized.
     ToggleMaximize,
+    /// Fill the whole screen (or leave that mode again).
+    SetFullscreen(bool),
     /// Start moving the window with the pointer (for dragging a title bar). Needs a button held down.
     Move,
     /// Start resizing from an edge or corner (for the borders of a window without a frame).
@@ -1629,6 +1631,13 @@ impl<T> WindowState<T> {
                         toplevel.unset_maximized();
                     } else {
                         toplevel.set_maximized();
+                    }
+                }
+                ToplevelRequest::SetFullscreen(on) => {
+                    if on {
+                        toplevel.set_fullscreen(None);
+                    } else {
+                        toplevel.unset_fullscreen();
                     }
                 }
                 ToplevelRequest::Move => {

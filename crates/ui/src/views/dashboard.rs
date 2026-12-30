@@ -2,21 +2,20 @@
 
 use super::{
     format_duration, record_bar,
-    widgets::{action, choose, group, pill, section, segmented, setting, switch, tile, tile_sized, Choice, Kind},
+    widgets::{action, choose, format_buttons, group, pill, rate_buttons, section, segmented, setting, switch, tile, tile_sized, Choice, Kind},
 };
 use crate::{
     app::{App, Change, Message, Page},
 };
 use iced::{
-    widget::{button, column, container, image, row, scrollable, text, Column, Row},
+    widget::{button, column, container, image, row, scrollable, text, Column},
     Alignment, ContentFit, Element, Length,
 };
 use halvex_core::{
-    config::{Container, Quality, Source},
+    config::{Quality, Source},
     encoder,
 };
 
-const FPS: [(u32, &str); 4] = [(24, "24"), (30, "30"), (60, "60"), (144, "144")];
 const HEIGHTS: [(u32, &str); 6] = [
     (0, "Same as source"),
     (2160, "2160p (4K)"),
@@ -40,7 +39,7 @@ fn summary(app: &App) -> String {
         (false, true) => "system audio",
         (false, false) => "no audio",
     };
-    format!("{source} · {audio} · {} fps · {}", s.fps, s.container.extension().to_uppercase())
+    format!("{source} · {audio} · {} fps · {}", s.effective_fps(&app.outputs), s.container.extension().to_uppercase())
 }
 
 /// The page is laid out in two columns from this width (of the page itself, without the sidebar).
@@ -72,10 +71,17 @@ pub fn view(app: &App, compact: bool, width: f32) -> Element<'_, Message> {
     let src = |icon: &str, title: &str, detail: &str, value: Source| {
         tile(&l, icon, title, detail, s.source == value, Message::Change(Change::Source(value)))
     };
+    // The monitor tile shows which screen is meant and opens the list of what is connected.
+    let monitor_detail = match (s.source == Source::Monitor, s.chosen_monitor(&app.outputs)) {
+        (true, Some(o)) => o.name.clone(),
+        (true, None) => "Ask when recording".to_string(),
+        (false, _) => "One screen".to_string(),
+    };
+    let monitor_tile = tile(&l, "monitor", "Monitor", &monitor_detail, s.source == Source::Monitor, Message::MonitorMenu(true));
     let sources = column![
         row![
             src("monitors", "Entire display", "Every monitor", Source::Display),
-            src("monitor", "Monitor", "One screen", Source::Monitor),
+            monitor_tile,
         ]
         .spacing(10),
         row![
@@ -85,22 +91,7 @@ pub fn view(app: &App, compact: bool, width: f32) -> Element<'_, Message> {
         .spacing(10),
     ]
     .spacing(10);
-    let mut source_block = Column::new().spacing(12).push(sources);
-    if s.source == Source::Monitor && app.outputs.len() > 1 {
-        let chips = app.outputs.iter().map(|o| {
-            let active = s.monitor == o.name;
-            let hz = o.refresh_hz.map_or_else(String::new, |hz| format!(" · {hz:.0} Hz"));
-            button(
-                column![l.body(o.name.clone()).font(crate::style::semibold()), l.caption(format!("{}×{}{hz}", o.width, o.height))].spacing(1),
-            )
-            .padding([10, 14])
-            .style(l.tile(active))
-            .on_press(Message::Change(Change::Monitor(o.name.clone())))
-            .into()
-        });
-        source_block = source_block.push(Row::with_children(chips).spacing(10));
-    }
-
+    let source_block = Column::new().spacing(12).push(sources);
     // --- audio and camera ---
     let mic_note = if s.mic_device.starts_with("bluez")
         || (s.mic_device.is_empty() && app.devices.microphones.iter().any(|d| d.is_default && d.name.starts_with("bluez")))
@@ -142,11 +133,10 @@ pub fn view(app: &App, compact: bool, width: f32) -> Element<'_, Message> {
     }
 
     // --- quality ---
-    let containers = [(Container::Mp4, "MP4"), (Container::Mkv, "MKV"), (Container::Webm, "WebM")];
     let qualities = [(Quality::Low, "Low"), (Quality::Balanced, "Balanced"), (Quality::High, "High"), (Quality::Lossless, "Lossless")];
     let mut quality_rows = vec![
-        setting(&l, "Frame rate", "", segmented(&l, &FPS, &s.fps, |v| Message::Change(Change::Fps(v)))),
-        setting(&l, "Format", "", segmented(&l, &containers, &s.container, |v| Message::Change(Change::Container(v)))),
+        setting(&l, "Frame rate", "", rate_buttons(&l, s, &app.outputs)),
+        setting(&l, "Format", "", format_buttons(&l, s)),
         setting(&l, "Quality", "", segmented(&l, &qualities, &s.quality, |v| Message::Change(Change::Quality(v)))),
     ];
     let more_label = if app.more { "Fewer options" } else { "More options" };
@@ -205,7 +195,11 @@ pub fn view(app: &App, compact: bool, width: f32) -> Element<'_, Message> {
 
     let source_section = section(&l, "Source", source_block);
     let audio_section = section(&l, "Audio and camera", audio_block);
-    let quality_section = section(&l, "Quality", column![group(&l, quality_rows), container(more).align_right(Length::Fill)].spacing(6));
+    let quality_section = section(&l, "Quality", column![
+            group(&l, quality_rows),
+            row![text(s.rate_hint(&app.outputs)).size(l.fs(12.0)).color(l.muted).width(Length::Fill), more].spacing(8).align_y(Alignment::Center),
+        ]
+        .spacing(6));
     let recent_section = (!latest.is_empty()).then(|| {
         section(
             &l,

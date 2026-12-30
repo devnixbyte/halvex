@@ -24,9 +24,12 @@ notify-rust = "4"
 chrono = "0.4"
 trash = "5"
 gst = { package = "gstreamer", version = "0.25" }
+gst-app = { package = "gstreamer-app", version = "0.25" }
+gst-video = { package = "gstreamer-video", version = "0.25" }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 layershellev = "0.19"
 image = { version = "0.25", default-features = false, features = ["png"] }
 resvg = { version = "0.45", default-features = false }
 tiny-skia = "0.11"
 ab_glyph = "0.2"
+fontdb = { version = "0.23", default-features = false, features = ["fs", "memmap"] }

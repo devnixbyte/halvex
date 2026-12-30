@@ -8,7 +8,7 @@ use crate::{
     audio::devices,
     capture::{self, Capture, Kind},
     config::{Quality, Settings, Source},
-    encoder,
+    desktop, encoder,
     niri::Output,
 };
 use anyhow::{anyhow, bail, Context, Result};
@@ -51,13 +51,15 @@ pub fn audio_inputs(settings: &Settings) -> Result<Vec<AudioInput>> {
         inputs.push(AudioInput {
             kind: AudioKind::Microphone,
             device: settings.mic_device.clone(),
+            delay_ms: 0,
         });
     }
     if settings.record_system {
-        devices::resolve(&devices.outputs, &settings.system_device, "audio output")?;
+        let output = devices::resolve(&devices.outputs, &settings.system_device, "audio output")?;
         inputs.push(AudioInput {
             kind: AudioKind::System,
             device: settings.system_device.clone(),
+            delay_ms: devices::output_delay_ms(&output.name),
         });
     }
     Ok(inputs)
@@ -169,14 +171,10 @@ fn composed(capture: &Capture, format: &str, outputs: &[Output]) -> Result<Video
 /// Restore-token key for selections that always mean the same thing.
 fn token_key(settings: &Settings, region: Option<&Region>, outputs: &[Output]) -> Option<String> {
     match settings.source {
-        Source::Monitor if !settings.monitor.is_empty() => {
-            Some(format!("monitor:{}", settings.monitor))
-        }
-        // With a single monitor there is nothing to choose.
-        Source::Monitor if outputs.len() == 1 => Some(format!("monitor:{}", outputs[0].name)),
+        Source::Monitor => settings.chosen_monitor(outputs).map(|o| format!("monitor:{}", o.name)),
         Source::Region => region.map(|r| format!("monitor:{}", r.output)),
         Source::Display => Some("display".into()),
-        Source::Monitor | Source::Window => None,
+        Source::Window => None,
     }
 }
 
@@ -229,7 +227,8 @@ pub fn prepare(settings: &mut Settings, region: Option<Region>) -> Result<Prepar
     }
     // Fail on missing devices before bothering the user with a share dialog.
     let audio = audio_inputs(settings)?;
-    let encoder = encoder::select(&settings.encoder, settings.container, settings.quality, settings.fps)?;
+    let fps = settings.effective_fps(&desktop::outputs().unwrap_or_default());
+    let encoder = encoder::select(&settings.encoder, settings.container, settings.quality, fps)?;
 
     let kind = match settings.source {
         Source::Window => Kind::Window,
@@ -254,8 +253,7 @@ pub fn prepare(settings: &mut Settings, region: Option<Region>) -> Result<Prepar
 
     let wanted = match (settings.source, &region) {
         (Source::Region, Some(r)) => Some(r.output.as_str()),
-        (Source::Monitor, _) if !settings.monitor.is_empty() => Some(settings.monitor.as_str()),
-        (Source::Monitor, _) if outputs.len() == 1 => Some(outputs[0].name.as_str()),
+        (Source::Monitor, _) => settings.chosen_monitor(&outputs).map(|o| o.name.as_str()),
         _ => None,
     };
     let wanted = wanted
@@ -325,7 +323,7 @@ pub fn prepare(settings: &mut Settings, region: Option<Region>) -> Result<Prepar
         canvas: video.canvas,
         crop: video.crop,
         size,
-        fps: settings.fps,
+        fps,
         camera,
         audio,
         audio_offset_ms: settings.audio_offset_ms,

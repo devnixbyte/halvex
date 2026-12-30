@@ -62,6 +62,38 @@ pub fn audio_devices() -> Result<AudioDevices> {
     Ok(result)
 }
 
+/// How long sound takes to get from the computer to the listener through an output, in milliseconds.
+///
+/// Wireless earbuds report a few hundred. A player holds the picture back by this much so that picture and
+/// sound arrive together, but a recording taken from the output's monitor hears the sound before that
+/// delay, so it has to be added back (see `AudioInput::delay_ms`). Zero when PipeWire cannot say.
+pub fn output_delay_ms(name: &str) -> u32 {
+    std::process::Command::new("pw-dump")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| delay_in_dump(&String::from_utf8_lossy(&o.stdout), name))
+        .unwrap_or(0)
+}
+
+/// The most that is ever compensated: more than this is a sign something else is being reported.
+const MAX_OUTPUT_DELAY_MS: u32 = 1000;
+
+/// Finds the playback latency of the node called `name` in the output of `pw-dump`.
+fn delay_in_dump(dump: &str, name: &str) -> Option<u32> {
+    let objects: serde_json::Value = serde_json::from_str(dump).ok()?;
+    let node = objects.as_array()?.iter().find(|o| {
+        o["info"]["props"]["node.name"].as_str() == Some(name)
+    })?;
+    let latencies = node["info"]["params"]["Latency"].as_array()?;
+    let ns = latencies
+        .iter()
+        .filter(|l| l["direction"].as_str() == Some("Input"))
+        .filter_map(|l| l["maxNs"].as_u64())
+        .max()?;
+    Some(u32::try_from((ns + 500_000) / 1_000_000).ok()?.min(MAX_OUTPUT_DELAY_MS))
+}
+
 /// Picks the requested device, or the default one for an empty name.
 /// A named device that is gone is an error: never silently record another one.
 pub fn resolve<'a>(list: &'a [AudioDevice], wanted: &str, what: &str) -> Result<&'a AudioDevice> {
@@ -109,6 +141,24 @@ pub fn cameras() -> Vec<Camera> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_delay_of_an_output_is_read_from_its_reported_latency() {
+        let dump = r#"[
+            {"info":{"props":{"node.name":"speakers"},"params":{"Latency":[{"direction":"Input","maxNs":0}]}}},
+            {"info":{"props":{"node.name":"earbuds"},"params":{"Latency":[
+                {"direction":"Output","maxNs":9000000},
+                {"direction":"Input","minNs":323999999,"maxNs":323999999}]}}},
+            {"info":{"props":{"node.name":"far"},"params":{"Latency":[{"direction":"Input","maxNs":9000000000}]}}},
+            {"info":{"props":{"node.name":"silent"},"params":{}}}
+        ]"#;
+        assert_eq!(delay_in_dump(dump, "earbuds"), Some(324));
+        assert_eq!(delay_in_dump(dump, "speakers"), Some(0));
+        assert_eq!(delay_in_dump(dump, "far"), Some(1000));
+        assert_eq!(delay_in_dump(dump, "silent"), None);
+        assert_eq!(delay_in_dump(dump, "missing"), None);
+        assert_eq!(delay_in_dump("not json", "earbuds"), None);
+    }
 
     #[test]
     fn resolution() {

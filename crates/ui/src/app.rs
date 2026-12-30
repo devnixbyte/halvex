@@ -170,7 +170,8 @@ pub enum Change {
     CameraDevice(String),
     CameraCorner(Corner),
     Height(u32),
-    Fps(u32),
+    /// A frame rate, or `None` for "Match screen".
+    Fps(Option<u32>),
     Container(Container),
     Encoder(String),
     Quality(Quality),
@@ -218,7 +219,11 @@ impl Change {
             Change::CameraDevice(v) => s.camera_device = v,
             Change::CameraCorner(v) => s.camera_corner = v,
             Change::Height(v) => s.height = v,
-            Change::Fps(v) => s.fps = v,
+            Change::Fps(Some(rate)) => {
+                s.fps = rate;
+                s.fps_auto = false;
+            }
+            Change::Fps(None) => s.fps_auto = true,
             Change::Container(v) => s.container = v,
             Change::Encoder(v) => s.encoder = v,
             Change::Quality(v) => s.quality = v,
@@ -301,10 +306,17 @@ pub enum Message {
     TogglePause,
     DevicesLoaded(Shared<(AudioDevices, Vec<Output>, Vec<Camera>)>),
     RefreshDevices,
+    /// Look at the monitors again: one may have been plugged in, switched off or moved.
+    RefreshOutputs,
+    OutputsLoaded(Shared<Vec<Output>>),
     ScreenshotDone(Result<PathBuf, String>),
     Library(library::Msg),
     ToastDismiss,
     ErrorDismiss,
+    /// Open or close the list of connected monitors; opening it makes "Monitor" the source.
+    MonitorMenu(bool),
+    /// A monitor was picked in that list (empty: ask in the share dialog).
+    PickMonitor(String),
     ToggleMore,
     PickFolder,
     InstallNiri,
@@ -379,6 +391,8 @@ pub struct App {
     pub region: Option<(String, Rect)>,
     pub toast: Option<Toast>,
     pub error: Option<String>,
+    /// The list of connected monitors is open over the Record page.
+    pub monitor_menu: bool,
     pub accent_text: String,
     pub niri_installed: bool,
     pub system_dark: bool,
@@ -446,6 +460,7 @@ pub fn boot() -> (App, Task<Message>) {
         region: None,
         toast: None,
         error: None,
+        monitor_menu: false,
         system_dark,
         tray,
         keys: None,
@@ -485,6 +500,8 @@ pub fn boot() -> (App, Task<Message>) {
         tasks.push(load_devices());
         tasks.push(app.library.refresh());
     }
+    // Debug builds only: start with the monitor list open.
+    app.monitor_menu = cfg!(debug_assertions) && std::env::var_os("HALVEX_MONITOR_MENU").is_some();
     if !cli.background && cli.command.is_none_or(|c| c == Command::Open) {
         tasks.push(app.open_main());
     }
@@ -602,6 +619,15 @@ fn load_devices() -> Task<Message> {
     Task::none()
 }
 
+/// Reads the monitors now, off the interface thread. A failed read leaves the list as it was.
+fn refresh_outputs() -> Task<Message> {
+    std::thread::spawn(|| match desktop::outputs() {
+        Ok(outputs) => ext::emit(Message::OutputsLoaded(Shared::new(outputs))),
+        Err(e) => tracing::debug!("monitors could not be read: {e:#}"),
+    });
+    Task::none()
+}
+
 pub fn update(app: &mut App, message: Message) -> Task<Message> {
     app.handle_message(message)
 }
@@ -683,6 +709,14 @@ pub fn subscription(app: &App) -> Subscription<Message> {
     if app.snip.as_ref().is_some_and(|s| s.ready() && s.stages.get() & 4 == 0) {
         subs.push(iced::window::frames().map(|_| Message::SnipFrame));
     }
+    // Monitors come and go (a screen plugged in, a laptop lid closed): while the Record page is in front,
+    // keep the list current so the choice is always among what is really connected.
+    if app.main_visible() && app.page == Page::Record && app.phase == Phase::Idle {
+        subs.push(iced::time::every(Duration::from_secs(2)).map(|_| Message::RefreshOutputs));
+    }
+    if app.library.player.is_some() {
+        subs.push(iced::time::every(Duration::from_millis(33)).map(|_| Message::Library(library::Msg::PlayTick)));
+    }
     if app.audio_test.is_some() {
         subs.push(iced::time::every(Duration::from_millis(50)).map(|_| Message::AudioTick));
     }
@@ -758,6 +792,19 @@ impl App {
         }
     }
 
+    /// A finished recording or screenshot leaves the window closed: the person opens it when they want it.
+    /// Without a tray there would be no way back to a hidden app, so then it exits unless a pin is on screen.
+    fn stay_closed(&mut self) -> Task<Message> {
+        if !std::mem::take(&mut self.restore_window) {
+            return Task::none();
+        }
+        let pinned = self.windows.values().any(|w| matches!(w, Win::Pin(_)));
+        if self.tray.is_none() && !pinned && self.phase == Phase::Idle && self.snip.is_none() {
+            return self.quit();
+        }
+        Task::none()
+    }
+
     fn save(&mut self) {
         if let Err(e) = self.settings.save() {
             tracing::error!("could not save settings: {e}");
@@ -778,6 +825,9 @@ impl App {
         }
         self.save();
         let mut tasks = Vec::new();
+        if self.settings.source != before.source && matches!(self.settings.source, Source::Monitor | Source::Region) {
+            tasks.push(refresh_outputs());
+        }
         if self.settings.theme != before.theme || self.settings.appearance != before.appearance {
             self.look = Look::new(self.settings.theme, &self.settings.appearance, self.system_dark).0;
         }
@@ -872,6 +922,7 @@ impl App {
                 self.page = page;
                 match page {
                     Page::Library => self.library.refresh(),
+                    Page::Record => refresh_outputs(),
                     _ => {
                         self.library.open = None;
                         Task::none()
@@ -892,6 +943,9 @@ impl App {
                 }
                 if self.ephemeral && self.snip.is_none() && self.windows.is_empty() && self.phase == Phase::Idle {
                     return self.quit();
+                }
+                if closed == Some(Win::Main) {
+                    self.library.player = None;
                 }
                 if closed == Some(Win::Main) && !self.restore_window {
                     // Stay resident while something is happening or the tray offers a way back.
@@ -998,8 +1052,18 @@ impl App {
                 Task::none()
             }
             Message::RefreshDevices => load_devices(),
+            Message::RefreshOutputs => refresh_outputs(),
+            Message::OutputsLoaded(loaded) => {
+                if let Some(outputs) = loaded.take() {
+                    if outputs != self.outputs {
+                        tracing::info!("monitors now: {}", outputs.iter().map(|o| o.name.as_str()).collect::<Vec<_>>().join(", "));
+                        self.outputs = outputs;
+                    }
+                }
+                Task::none()
+            }
             Message::ScreenshotDone(result) => {
-                let again = self.show_again();
+                let again = self.stay_closed();
                 match result {
                     Ok(path) => self.announce("Screenshot saved", &path),
                     Err(message) => self.error(&message),
@@ -1017,6 +1081,18 @@ impl App {
             Message::ToastDismiss => {
                 self.toast = None;
                 Task::none()
+            }
+            Message::MonitorMenu(open) => {
+                self.monitor_menu = open;
+                if !open {
+                    return Task::none();
+                }
+                let source = self.apply(Change::Source(Source::Monitor));
+                Task::batch([source, refresh_outputs()])
+            }
+            Message::PickMonitor(name) => {
+                self.monitor_menu = false;
+                self.apply(Change::Monitor(name))
             }
             Message::ErrorDismiss => {
                 self.error = None;
@@ -1284,6 +1360,18 @@ impl App {
         if self.snip.is_some() {
             return self.snip_key(&key, modifiers);
         }
+        if let Some(p) = self.library.player.as_ref().filter(|_| self.main_visible()) {
+            use library::Msg as L;
+            let message = match &key {
+                Key::Character(c) if c.as_str().eq_ignore_ascii_case("f") => Some(L::PlayFullscreen(!p.fullscreen)),
+                Key::Named(Named::Space) => Some(L::PlayToggle),
+                Key::Named(Named::Escape) if p.fullscreen => Some(L::PlayFullscreen(false)),
+                _ => None,
+            };
+            if let Some(m) = message {
+                return Task::done(Message::Library(m));
+            }
+        }
         match key {
             Key::Named(Named::Escape) => {
                 if self.error.is_some() {
@@ -1472,20 +1560,21 @@ impl App {
                 tasks.push(self.library.refresh());
             }
             snip::Outcome::CloseWith(text, kind) => {
-                tasks.push(self.close_snip());
+                tasks.push(self.finish_snip());
                 self.say(&text, kind);
                 if self.settings.notifications {
                     notify::send("Halvex", &text, None);
                 }
             }
             snip::Outcome::CloseSaved(path) => {
-                tasks.push(self.close_snip());
+                tasks.push(self.finish_snip());
                 self.announce("Screenshot saved", &path);
                 tasks.push(self.library.refresh());
             }
             snip::Outcome::CloseAndPin(pin) => {
-                tasks.push(self.close_snip());
+                // The pin joins the windows first, so it counts as something still on screen.
                 tasks.push(self.open_pin(pin));
+                tasks.push(self.finish_snip());
             }
             snip::Outcome::Detach => {
                 if let Some(detached) = self.snip.as_mut().and_then(Snip::detached) {
@@ -1554,11 +1643,20 @@ impl App {
         }
     }
 
+    /// The editor is cancelled: the window that was hidden for it comes back.
     fn close_snip(&mut self) -> Task<Message> {
         self.snip = None;
         let close = self.close_all(|w| matches!(w, Win::Snip(_)));
         let again = self.show_again();
         Task::batch([close, again])
+    }
+
+    /// The editor is done (saved, copied, pinned): nothing comes back.
+    fn finish_snip(&mut self) -> Task<Message> {
+        self.snip = None;
+        let close = self.close_all(|w| matches!(w, Win::Snip(_)));
+        let after = self.stay_closed();
+        Task::batch([close, after])
     }
 
     fn snip_key(&mut self, key: &iced::keyboard::Key, modifiers: iced::keyboard::Modifiers) -> Task<Message> {
@@ -1800,10 +1898,11 @@ impl App {
         };
         let output_option = if let Some(name) = spot.output {
             OutputOption::OutputName(name)
-        } else if self.settings.monitor.is_empty() {
-            OutputOption::LastOutput
         } else {
-            OutputOption::OutputName(self.settings.monitor.clone())
+            match self.settings.chosen_monitor(&self.outputs) {
+                Some(output) => OutputOption::OutputName(output.name.clone()),
+                None => OutputOption::LastOutput,
+            }
         };
         self.layer(
             Win::Panel,
@@ -1865,7 +1964,7 @@ impl App {
                 self.close_all(|w| *w == Win::Panel)
             }
             Event::Finished { path, warnings } => {
-                let done = self.done();
+                let done = self.done(false);
                 self.announce("Recording saved", &path);
                 if let Some(warning) = warnings.last() {
                     self.say(warning, ToastKind::Info);
@@ -1873,7 +1972,7 @@ impl App {
                 done
             }
             Event::Failed { message, partial } => {
-                let done = self.done();
+                let done = self.done(true);
                 let kept = partial.map_or_else(String::new, |p| format!("\nThe unfinished file is kept: {}", p.display()));
                 self.error(&format!("{message}{kept}"));
                 done
@@ -1881,14 +1980,15 @@ impl App {
         }
     }
 
-    fn done(&mut self) -> Task<Message> {
+    /// `reopen`: bring back the window hidden for the recording. A good recording leaves it closed.
+    fn done(&mut self, reopen: bool) -> Task<Message> {
         self.recorder = None;
         self.phase = Phase::Idle;
         let mut tasks = vec![self.close_all(|w| *w == Win::Panel), self.library.refresh()];
         if self.quit_when_done {
             tasks.push(self.quit());
         }
-        tasks.push(self.show_again());
+        tasks.push(if reopen { self.show_again() } else { self.stay_closed() });
         Task::batch(tasks)
     }
 

@@ -62,6 +62,10 @@ Findings that shaped this:
 * **Audio uses `pipewiresrc` with `target-object`.** Pinning also needs `node.dont-fallback`,
   otherwise a missing device silently records silence. An empty device name means "follow the
   default" and is not pinned. System audio sets `stream.capture.sink=true`.
+* **Frame rate** is `Settings::effective_fps`: the chosen rate, or with `fps_auto` ("Match screen") the refresh rate of
+  the recorded monitor (the fastest when no single one), read from `desktop::outputs()`. `frame_rate_options` lists the
+  rates a screen can show. Containers are `config::Container::ALL`; WebM takes VP9/AV1, MOV and TS take H.264/H.265, and
+  MP4, MOV and TS get AAC audio while MKV and WebM get Opus.
 * **Output is written to `<name>.partial.mkv`** and remuxed with `ffmpeg -c copy` to
   `<name>.writing.<ext>`, verified with ffprobe, then renamed atomically. A crash leaves a
   playable partial file, which the Library offers to recover.
@@ -85,6 +89,15 @@ A thread watches the bus plus a once-a-second health check:
   muxer or file stop at once.
 * If the hardware encoder fails and the error names it, the recording restarts once with the software
   encoder and the user is told.
+
+## niri integration
+
+* `niri/integration.rs` writes `~/.config/niri/halvex.kdl` (a layer rule that blocks Halvex's panel from screen recordings,
+  a window rule for the app's size, and the keybinds) and includes it from `config.kdl`. The config is backed up first,
+  checked with `niri validate`, and restored if niri rejects it.
+* A keybind starts Halvex by its plain name when it is installed for the system. When it is only under `~/.local/bin`
+  (which niri's `PATH` often lacks), the bind uses `spawn-sh` with `$HOME`, so the file never holds a user name or an
+  absolute path to a home folder.
 
 ## The screenshot editor's markup
 

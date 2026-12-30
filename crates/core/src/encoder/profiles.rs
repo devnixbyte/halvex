@@ -50,6 +50,8 @@ impl Codec {
     pub fn fits(self, container: Container) -> bool {
         match container {
             Container::Webm => matches!(self, Codec::Vp9 | Codec::Av1),
+            // QuickTime and transport streams carry the H.264 and H.265 that players and editors expect.
+            Container::Mov | Container::Ts => matches!(self, Codec::H264 | Codec::H265),
             Container::Mp4 | Container::Mkv => true,
         }
     }
@@ -199,8 +201,9 @@ pub fn select(
     pick(available(), wanted, container, quality, fps)
 }
 
-/// Above this the VA-API video compositor cannot keep up (measured on an AMD iGPU:
-/// 120 fps requested gave 60, 144 stalled), so other encoders are preferred.
+/// Above this, "Automatic" prefers other encoders over the VA-API ones. It is a cautious default from one AMD iGPU,
+/// where the VA video compositor delivered 60 fps when 120 was asked for and stalled at 144; a faster GPU may do better,
+/// so choosing a VA-API encoder by hand is always respected.
 const VA_PATH_MAX_FPS: u32 = 60;
 
 fn pick(
@@ -214,7 +217,11 @@ fn pick(
     // Prefer encoders that can sustain the frame rate; use the rest only if nothing else works.
     let fast = |e: &&&Encoder| fits(e) && (fps <= VA_PATH_MAX_FPS || !e.on_gpu());
     if wanted != "auto" {
-        if let Some(e) = list.iter().filter(fast).find(|e| e.id == wanted) {
+        // A choice made by hand is used whenever it fits the format and quality, whatever the frame rate.
+        if let Some(e) = list.iter().filter(fits).find(|e| e.id == wanted) {
+            if e.on_gpu() && fps > VA_PATH_MAX_FPS {
+                tracing::info!("{wanted} was chosen by hand at {fps} fps; Automatic would have avoided it above {VA_PATH_MAX_FPS}");
+            }
             return Ok(e);
         }
         tracing::warn!("encoder {wanted} is unusable with these settings; choosing automatically");
@@ -237,6 +244,20 @@ pub fn software_fallback(container: Container, quality: Quality) -> Option<&'sta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_encoder_chosen_by_hand_is_used_even_where_automatic_would_avoid_it() {
+        let all: Vec<&'static Encoder> = ENCODERS.iter().collect();
+        // Automatic keeps the VA-API encoders for 60 fps and below.
+        assert!(!pick(&all, "auto", Container::Mp4, Quality::Balanced, 144).unwrap().on_gpu());
+        // Asked for by name, it is used at any rate, as long as it fits the format.
+        assert_eq!(pick(&all, "vah264enc", Container::Mp4, Quality::Balanced, 144).unwrap().id, "vah264enc");
+        assert_eq!(pick(&all, "nvh265enc", Container::Mov, Quality::High, 240).unwrap().id, "nvh265enc");
+        // One that does not fit the format is replaced by one that does.
+        assert!(pick(&all, "vah264enc", Container::Webm, Quality::Balanced, 60).unwrap().codec.fits(Container::Webm));
+        assert!(pick(&all, "vah264enc", Container::Ts, Quality::Balanced, 60).unwrap().codec.fits(Container::Ts));
+        assert!(pick(&all, "vp9enc", Container::Mov, Quality::Balanced, 60).unwrap().codec.fits(Container::Mov));
+    }
 
     #[test]
     fn selection_respects_container_and_quality() {

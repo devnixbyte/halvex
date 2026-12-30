@@ -1,6 +1,7 @@
 //! Small reusable pieces the pages are built from.
 
-use crate::{app::Message, style::Look};
+use crate::{app::{Change, Message}, style::Look};
+use halvex_core::{config::{frame_rate_options, Container, Settings}, niri::Output};
 use iced::{
     mouse,
     widget::{button, column, container, mouse_area, pick_list, row, space, stack, text, toggler, Column},
@@ -82,6 +83,28 @@ where
         .padding(3)
         .style(l.card())
         .into()
+}
+
+/// The frame rate buttons: every rate the screen can show, and "Match screen", which follows its refresh rate.
+pub fn rate_buttons<'a>(l: &Look, s: &Settings, outputs: &[Output]) -> Element<'a, Message> {
+    let max = outputs.iter().filter_map(|o| o.refresh_hz).fold(None, |best: Option<f64>, hz| Some(best.map_or(hz, |b| b.max(hz))));
+    let mut rates = frame_rate_options(max);
+    // A rate chosen earlier stays visible even if this screen cannot show it, so the choice is never hidden.
+    if !s.fps_auto && !rates.contains(&s.fps) {
+        rates.push(s.fps);
+        rates.sort_unstable();
+    }
+    let mut labels: Vec<(Option<u32>, String)> = rates.into_iter().map(|r| (Some(r), r.to_string())).collect();
+    labels.push((None, "Match screen".to_string()));
+    let options: Vec<(Option<u32>, &str)> = labels.iter().map(|(v, n)| (*v, n.as_str())).collect();
+    let current = if s.fps_auto { None } else { Some(s.fps) };
+    segmented(l, &options, &current, |v| Message::Change(Change::Fps(v)))
+}
+
+/// The format buttons: every container Halvex can record into.
+pub fn format_buttons<'a>(l: &Look, s: &Settings) -> Element<'a, Message> {
+    let options: Vec<(Container, &str)> = Container::ALL.iter().map(|c| (*c, c.label())).collect();
+    segmented(l, &options, &s.container, |v| Message::Change(Change::Container(v)))
 }
 
 /// A selectable card with an icon, a title and a line of detail.

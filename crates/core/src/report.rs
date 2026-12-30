@@ -146,10 +146,10 @@ mod tests {
 
     #[test]
     fn the_person_is_taken_out_of_the_text() {
-        let text = "path /home/deven/Videos/x.mp4 by deven, mic bluez_input.60:55:56:76:2B:DD and bluez_card.60_55_56_76_2B_DD";
-        let out = redact(text, "/home/deven", "deven");
-        assert!(!out.contains("deven"), "{out}");
-        assert!(!out.contains("2B:DD") && !out.contains("2B_DD"), "{out}");
+        let text = "path /home/sam/Videos/x.mp4 by sam, mic bluez_input.AA:BB:CC:11:22:33 and bluez_card.AA_BB_CC_11_22_33";
+        let out = redact(text, "/home/sam", "sam");
+        assert!(!out.contains("sam"), "{out}");
+        assert!(!out.contains("22:33") && !out.contains("22_33"), "{out}");
         assert!(out.contains("~/Videos/x.mp4"));
         assert!(out.contains("xx:xx:xx:xx:xx:xx"));
     }

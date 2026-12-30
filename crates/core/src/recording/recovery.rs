@@ -66,7 +66,7 @@ pub fn finalize(partial: &Path, destination: &Path, expect_audio: Option<bool>) 
         .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
         .arg(partial)
         .args(["-map", "0", "-c", "copy"]);
-    if extension == "mp4" {
+    if extension == "mp4" || extension == "mov" {
         command.args(["-movflags", "+faststart"]);
         // Apple players reject the default hev1 tag.
         if source.as_ref().is_some_and(|i| i.video_codec == "hevc") {
@@ -102,4 +102,46 @@ pub fn finalize(partial: &Path, destination: &Path, expect_audio: Option<bool>) 
     }
     std::fs::remove_file(partial)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn have_ffmpeg() -> bool {
+        Command::new("ffmpeg").arg("-version").output().is_ok()
+    }
+
+    /// A two-second Matroska file with H.264 and AAC, as a recording leaves behind.
+    fn partial_recording(dir: &Path, name: &str) -> PathBuf {
+        let destination = dir.join(name);
+        let partial = partial_path(&destination);
+        let made = Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=30:duration=2", "-f", "lavfi", "-i", "sine=frequency=440:duration=2"])
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"])
+            .arg(&partial)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        partial
+    }
+
+    #[test]
+    fn a_finished_recording_becomes_every_offered_format_without_remaking_the_picture() {
+        if !have_ffmpeg() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("halvex-finalize-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for extension in ["mp4", "mkv", "mov", "ts"] {
+            let destination = dir.join(format!("Take.{extension}"));
+            let partial = partial_recording(&dir, &format!("Take.{extension}"));
+            finalize(&partial, &destination, Some(true)).unwrap_or_else(|e| panic!("{extension}: {e}"));
+            let info = storage::probe(&destination).unwrap();
+            assert_eq!((info.width, info.height, info.video_codec.as_str()), (320, 180, "h264"), "{extension}");
+            assert!(info.has_audio, "{extension} has sound");
+            assert!(!partial.exists(), "{extension}: the partial file is removed once the result is checked");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

@@ -41,6 +41,9 @@ pub struct AudioInput {
     pub kind: AudioKind,
     /// PipeWire `node.name`.
     pub device: String,
+    /// Milliseconds to hold this sound back so it lines up with the picture. An output's monitor hears the
+    /// sound before the output (wireless earbuds, say) has played it, while the screen shows it after.
+    pub delay_ms: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -192,7 +195,7 @@ impl RecordingPlan {
         if !self.audio.is_empty() {
             let bitrate = audio_bitrate(self.quality);
             let encode = match self.container {
-                Container::Mp4 => format!("avenc_aac bitrate={bitrate} ! aacparse"),
+                Container::Mp4 | Container::Mov | Container::Ts => format!("avenc_aac bitrate={bitrate} ! aacparse"),
                 Container::Mkv | Container::Webm => format!("opusenc bitrate={bitrate}"),
             };
             d.push_str(&format!(

@@ -72,24 +72,22 @@ impl Frame {
     }
 }
 
+/// The bold sans-serif font used for text on screenshots, found among the fonts installed on this computer: the app's own
+/// font first, then common ones, then any bold face, then any face at all. `None` only when no font is installed.
 fn font() -> Option<&'static FontVec> {
     static FONT: OnceLock<Option<FontVec>> = OnceLock::new();
     FONT.get_or_init(|| {
-        let asked = std::process::Command::new("fc-match")
-            .args(["-f", "%{file}", "sans-serif:bold"])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
-        let fallbacks = [
-            "/usr/share/fonts/noto/NotoSans-Bold.ttf",
-            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
-            "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
-        ];
-        asked
-            .into_iter()
-            .chain(fallbacks.iter().map(|p| (*p).to_string()))
-            .find_map(|path| std::fs::read(path).ok().and_then(|b| FontVec::try_from_vec(b).ok()))
+        let mut db = fontdb::Database::new();
+        db.load_system_fonts();
+        let named = [crate::style::FAMILY, "Noto Sans", "DejaVu Sans", "Liberation Sans", "Cantarell", "Inter", "Roboto", "Ubuntu", "Arial"];
+        let id = named
+            .iter()
+            .find_map(|name| {
+                db.query(&fontdb::Query { families: &[fontdb::Family::Name(name)], weight: fontdb::Weight::BOLD, ..fontdb::Query::default() })
+            })
+            .or_else(|| db.faces().find(|f| f.weight >= fontdb::Weight::SEMIBOLD && !f.monospaced).map(|f| f.id))
+            .or_else(|| db.faces().next().map(|f| f.id))?;
+        db.with_face_data(id, |data, index| FontVec::try_from_vec_and_index(data.to_vec(), index).ok()).flatten()
     })
     .as_ref()
 }
@@ -500,6 +498,15 @@ mod tests {
         let img = compose(&checks(), whole, &[pen]).unwrap();
         let (a, b) = (px(&img, 40, 150), px(&img, 44, 150));
         assert_ne!(a, b, "the page shows through the marker");
+    }
+
+    #[test]
+    fn a_font_is_found_among_the_installed_ones() {
+        // Only checkable on a computer that has font files in the usual place.
+        let has_fonts = std::fs::read_dir("/usr/share/fonts").is_ok_and(|mut d| d.next().is_some());
+        if has_fonts {
+            assert!(font().is_some(), "fonts are installed but none could be loaded");
+        }
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use super::{
     appearance,
-    widgets::{action, choose, group, section, segmented, setting, switch, Choice, Kind},
+    widgets::{action, choose, format_buttons, group, rate_buttons, section, setting, switch, Choice, Kind},
 };
 use crate::{
     app::{App, Change, Message, SettingsPage},
@@ -174,8 +174,6 @@ fn video(app: &App) -> Element<'_, Message> {
         Choice::new(720, "720p"),
         Choice::new(480, "480p"),
     ];
-    let fps = [(24, "24 fps"), (30, "30 fps"), (60, "60 fps"), (144, "144 fps")];
-    let containers = [(Container::Mp4, "MP4"), (Container::Mkv, "MKV"), (Container::Webm, "WebM")];
     let qualities = vec![
         Choice::new(Quality::Low, "Low (small files)"),
         Choice::new(Quality::Balanced, "Balanced"),
@@ -196,8 +194,8 @@ fn video(app: &App) -> Element<'_, Message> {
                 &l,
                 vec![
                     setting(&l, "Resolution", "Scale down only, never up", choose(&l, heights, &s.height, |v| Message::Change(Change::Height(v)))),
-                    setting(&l, "Frame rate", "Above 60 fps the software or NVIDIA encoder is preferred", segmented(&l, &fps, &s.fps, |v| Message::Change(Change::Fps(v)))),
-                    setting(&l, "Format", "", segmented(&l, &containers, &s.container, |v| Message::Change(Change::Container(v)))),
+                    setting(&l, "Frame rate", &s.rate_hint(&app.outputs), rate_buttons(&l, s, &app.outputs)),
+                    setting(&l, "Format", container_hint(s.container), format_buttons(&l, s)),
                     setting(&l, "Quality", "", choose(&l, qualities, &s.quality, |v| Message::Change(Change::Quality(v)))),
                     setting(&l, "Encoder", "Automatic picks the fastest that fits", choose(&l, encoders, &s.encoder, |v| Message::Change(Change::Encoder(v)))),
                 ]
@@ -478,4 +476,15 @@ fn about(app: &App) -> Element<'_, Message> {
     };
     let problems = group(&l, vec![setting(&l, "Save a problem report", &report_note, action(&l, Some("download"), "Save report", Kind::Secondary, Some(Message::SaveReport)))]);
     column![section(&l, "Halvex", group(&l, rows)), section(&l, "Updates", group(&l, updates)), section(&l, "Something wrong?", problems)].spacing(24).into()
+}
+
+/// One line under the format setting about what the chosen format is good for.
+fn container_hint(container: Container) -> &'static str {
+    match container {
+        Container::Mp4 => "Plays almost everywhere",
+        Container::Mkv => "Flexible; the safest while recording",
+        Container::Webm => "For the web; VP9 or AV1 only",
+        Container::Mov => "QuickTime, for Apple and many editors; H.264 or H.265",
+        Container::Ts => "A cut-off file still plays; H.264 or H.265",
+    }
 }

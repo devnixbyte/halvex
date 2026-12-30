@@ -113,7 +113,7 @@ fn shot_card<'a>(app: &App, shot: &Shot, width: f32) -> Element<'a, Message> {
     let when = ellipsize(&format!("{} · {}", format_size(shot.size), format_date(shot.modified)), inner, l.fs(12.0));
     container(
         column![
-            button(picture).padding(0).style(l.tile(false)).on_press(lib(Msg::Play(shot.path.clone()))),
+            button(picture).padding(0).style(l.tile(false)).on_press(lib(Msg::PlayExternal(shot.path.clone()))),
             column![l.body(name).font(crate::style::semibold()).wrapping(text::Wrapping::None), l.caption(when).wrapping(text::Wrapping::None)]
                 .spacing(2)
                 .padding(iced::Padding { top: 8.0, right: 10.0, bottom: 0.0, left: 10.0 }),
@@ -354,7 +354,10 @@ fn detail<'a>(app: &'a App, item: &'a Item) -> Element<'a, Message> {
     }
     chips = chips.push(pill(&l, format_size(item.entry.size))).push(pill(&l, format_date(item.entry.modified)));
 
-    let preview: Element<'a, Message> = match &item.thumb {
+    let preview: Element<'a, Message> = if let Some(p) = &st.player {
+        player_view(app, p)
+    } else {
+        match &item.thumb {
         Some(handle) => button(
             stack![
                 image(handle.clone()).width(Length::Fill).height(440).content_fit(ContentFit::Contain).border_radius(l.radius),
@@ -374,10 +377,12 @@ fn detail<'a>(app: &'a App, item: &'a Item) -> Element<'a, Message> {
         .on_press(lib(Msg::Play(path.clone())))
         .into(),
         None => container(l.icon("record", 30.0, l.muted)).center(Length::Fill).height(320).width(Length::Fill).style(l.thumb()).into(),
+        }
     };
 
     let mut actions = Row::new().spacing(8).push(action(&l, Some("play"), "Play", Kind::Primary, Some(lib(Msg::Play(path.clone())))));
     actions = actions
+        .push(action(&l, Some("play"), "Open externally", Kind::Secondary, Some(lib(Msg::PlayExternal(path.clone())))))
         .push(action(&l, Some("folder"), "Show in folder", Kind::Secondary, Some(lib(Msg::Reveal(path.clone())))))
         .push(action(&l, Some("pencil"), "Rename", Kind::Secondary, Some(lib(Msg::StartRename(path.clone())))));
     let delete: Element<'a, Message> = if st.confirm_delete.as_ref() == Some(&path) {
@@ -537,7 +542,7 @@ fn editing<'a>(app: &'a App, item: &Item, path: &PathBuf) -> Element<'a, Message
         ],
     );
     let squeezes: Vec<(Squeeze, &str)> = Squeeze::ALL.iter().map(|s| (*s, s.label())).collect();
-    let containers = [(Container::Mp4, "MP4"), (Container::Mkv, "MKV"), (Container::Webm, "WebM")];
+    let containers: Vec<(Container, &str)> = Container::ALL.iter().map(|c| (*c, c.label())).collect();
     let heights: Vec<Choice<u32>> = [(0u32, "Same as the original"), (1080, "1080p"), (720, "720p"), (480, "480p")].iter().map(|(v, n)| Choice::new(*v, *n)).collect();
     let copy = group(
         &l,
@@ -597,4 +602,41 @@ mod tests {
         assert!(ellipsize(long, 1.0, 14.0).chars().count() >= 4);
         assert_eq!(ellipsize("日本語のとても長いファイル名です", 80.0, 14.0).chars().last(), Some('…'));
     }
+}
+
+/// The playing video, with a play/pause button, a seek bar and the time.
+/// Full screen: only the picture and the controls, on black.
+pub fn player_view<'a>(app: &'a App, p: &'a crate::player::Player) -> Element<'a, Message> {
+    let l = app.look;
+    let full = p.fullscreen;
+    // The shader keeps the video's proportions inside its box.
+    let screen: Element<'a, Message> = container(
+        iced::widget::shader(crate::video::Video { frame: p.frame.clone() }).width(Length::Fill).height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(if full { Length::Fill } else { Length::Fixed(440.0) })
+    .into();
+    let screen = iced::widget::mouse_area(screen)
+        .on_press(lib(Msg::PlayToggle))
+        .on_double_click(lib(Msg::PlayFullscreen(!full)));
+    let total = p.duration.max(0.1);
+    let ink = if full { iced::Color::from_rgb(0.85, 0.85, 0.85) } else { l.text2 };
+    let controls = row![
+        action(&l, Some(if p.playing { "pause" } else { "play" }), "", Kind::Secondary, Some(lib(Msg::PlayToggle))),
+        text(clock(p.position)).size(l.fs(12.0)).color(ink),
+        slider(0.0..=total, p.position.min(total), |v| lib(Msg::PlaySeek(v))).step(0.05).on_release(lib(Msg::PlaySeekRelease)).width(Length::Fill),
+        text(clock(p.duration)).size(l.fs(12.0)).color(ink),
+        action(&l, Some("maximize"), "", Kind::Ghost, Some(lib(Msg::PlayFullscreen(!full)))),
+        action(&l, Some("close"), "", Kind::Ghost, Some(lib(Msg::PlayStop))),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+    if full {
+        return container(column![screen, container(controls).padding([8, 20])].spacing(4))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_: &iced::Theme| container::Style { background: Some(iced::Background::Color(iced::Color::BLACK)), ..Default::default() })
+            .into();
+    }
+    column![screen, controls].spacing(10).into()
 }

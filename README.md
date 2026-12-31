@@ -1,18 +1,20 @@
 <div align="center">
 
-<img src="data/dev.halvex.Halvex.svg" width="112" alt="Halvex logo">
+<img src="data/dev.halvex.Halvex.svg" width="120" alt="Halvex logo">
 
 # Halvex
 
-**A fast, native screen recorder and screenshot tool for Wayland.**<br>
-Built for [niri](https://github.com/YaLTeR/niri) and KDE Plasma. Written entirely in Rust.
+### Record. Capture. Mark up. Keep it all in one place.
 
-![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7fb08a?style=flat-square)
-![Rust](https://img.shields.io/badge/made%20with-Rust-e5c07b?style=flat-square)
-![Wayland](https://img.shields.io/badge/Wayland-only-7fbbb3?style=flat-square)
-![GPU](https://img.shields.io/badge/UI-GPU%20drawn%20%C2%B7%20no%20GTK%20or%20Qt-a7c080?style=flat-square)
+**A fast, native screen recorder and screenshot tool for Wayland**, built for
+[niri](https://github.com/YaLTeR/niri) and KDE Plasma, and written entirely in Rust.
 
-[Features](#features) · [Screenshots](#a-look-around) · [Install](#install) · [Use it](#use-it) · [Desktops](#desktops) · [Privacy](#privacy) · [Development](#development)
+[![License](https://img.shields.io/badge/license-GPL--3.0--or--later-7fb08a?style=for-the-badge)](LICENSE)
+[![Rust](https://img.shields.io/badge/made%20with-Rust-e5c07b?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org)
+[![Wayland](https://img.shields.io/badge/Wayland-only-7fbbb3?style=for-the-badge)](https://wayland.freedesktop.org)
+[![Stars](https://img.shields.io/github/stars/devnixbyte/halvex?style=for-the-badge&color=a7c080)](https://github.com/devnixbyte/halvex/stargazers)
+
+[Highlights](#highlights) · [Screenshots](#a-look-around) · [Install](#install) · [Use it](#use-it) · [Desktops](#desktops) · [Privacy](#privacy) · [Development](#development)
 
 <br>
 
@@ -22,10 +24,34 @@ Built for [niri](https://github.com/YaLTeR/niri) and KDE Plasma. Written entirel
 
 <br>
 
-Halvex records a monitor, a window or a region with hardware encoding, takes screenshots you can mark up on the spot,
-and keeps everything in a library where you can cut, convert and tidy it. There is no X11, no web view and no
+Halvex records a monitor, a window or a region with **hardware encoding**, takes screenshots you can **mark up on the spot**,
+and keeps everything in a **library** where you can play, cut, convert and tidy it. There is no X11, no web view and no
 GTK or Qt: the interface is drawn on the GPU with [iced](https://iced.rs), video goes through PipeWire and the XDG
 Desktop Portal, and encoding is done by GStreamer.
+
+## Highlights
+
+| | |
+| --- | --- |
+| 🎬 **Record anything** | One monitor, all of them, a window or a region, with mic and system sound, H.264 / H.265 / AV1 / VP9 in five containers. |
+| ⚡ **Hardware encoding** | VA-API and NVENC are found by really encoding a few frames, with software as the fallback. |
+| 🖼️ **Screenshots with markup** | Freeze the screen, drag an area, draw arrows, numbers, text, blur. Copy, save, pin, or read the text and QR codes in it. |
+| ▶️ **Plays in the app** | Watch recordings right in the library, with a seek bar and full screen. No other player needed. |
+| ✂️ **Edit without risk** | Cut, make a GIF, a smaller copy or another format with `ffmpeg`. The original is never touched. |
+| 🙈 **Out of the picture** | The control panel stays where the video cannot contain it. Nothing of Halvex is in your recording unless you ask. |
+| 🎨 **26 themes** | Everforest, Catppuccin, Tokyo Night, Gruvbox, Nord, Dracula and more, plus your own accent colour. |
+| 🔒 **Private by design** | It talks to nothing on the internet on its own. No account, no telemetry. |
+
+## Quick start
+
+```sh
+git clone https://github.com/devnixbyte/halvex.git
+cd halvex
+packaging/install.sh      # checks dependencies, builds, installs into ~/.local (no root)
+halvex                    # then press the big record button
+```
+
+The installer lists any missing packages and never installs anything itself. See [Install](#install) for the full list.
 
 ## Features
 
